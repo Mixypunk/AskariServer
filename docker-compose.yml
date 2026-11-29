@@ -13,15 +13,15 @@ services:
     environment:
       # ── Sécurité (OBLIGATOIRE) ──────────────────────────────────────────
       # Générez une vraie clé : openssl rand -hex 32
-      SECRET_KEY: "CHANGEZ-MOI-openssl-rand-hex-32"
+      # NE JAMAIS écrire la valeur ici : elle est versionnée sur GitHub.
+      SECRET_KEY: "${SECRET_KEY:?Definir SECRET_KEY dans .env (openssl rand -hex 32)}"
 
       # ── CORS — votre domaine (ex: "https://askaria.duckdns.org") ────────
       ALLOWED_ORIGINS: ""
 
       # ── Base de données PostgreSQL TrueNAS ──────────────────────────────
-      # Remplacez 192.168.X.X par l'IP de votre TrueNAS
-      # et MOT_DE_PASSE par le mot de passe configuré dans l'app PostgreSQL
-      DATABASE_URL: "postgresql+asyncpg://askaria:%40Askaria_%282026%29%40@192.168.1.16:5432/askaria"
+      # Définir DATABASE_URL dans .env (jamais dans ce fichier versionné).
+      DATABASE_URL: "${DATABASE_URL:?Definir DATABASE_URL dans .env}"
 
       # ── Serveur ─────────────────────────────────────────────────────────
       PORT: "7777"
@@ -42,14 +42,25 @@ services:
       ALLOW_REGISTRATION: "false"
       MAX_USERS: "10"
 
+      # ✉️ Récupération de compte (SMTP) — laisser SMTP_HOST vide pour désactiver
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
+      SMTP_SSL: "${SMTP_SSL:-false}"
+
       # ── Paroles ──────────────────────────────────────────────────────────
       LYRICS_ON_SCAN: "true"
 
       # ── Last.fm (optionnel) ───────────────────────────────────────────────
-      LASTFM_API_KEY: ""
-      LASTFM_API_SECRET: ""
-      LASTFM_USERNAME: ""
-      LASTFM_PASSWORD_HASH: ""
+      LASTFM_API_KEY: "${LASTFM_API_KEY:-}"
+      LASTFM_API_SECRET: "${LASTFM_API_SECRET:-}"
+      LASTFM_USERNAME: "${LASTFM_USERNAME:-}"
+      LASTFM_PASSWORD_HASH: "${LASTFM_PASSWORD_HASH:-}"
 
       # ── Deemix ────────────────────────────────────────────────────────────
-      DEEZER_ARL: "38628d2d7344983044181cb52334118364fbd775c99c1d56bf735d3b9afdca2a4493a2e752abcf9c83f0744e1e3aaf90"
+      # Jeton ARL Deezer : à définir dans .env, jamais ici.
+      DEEZER_ARL: "${DEEZER_ARL:-}"
+      DEEMIX_FORMAT: "${DEEMIX_FORMAT:-FLAC}"

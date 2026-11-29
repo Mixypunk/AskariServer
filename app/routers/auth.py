@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func, update, or_
 from pydantic import BaseModel
 from datetime import datetime, timedelta
 from typing import Optional
@@ -9,10 +9,13 @@ import bcrypt
 import jwt
 import secrets
 import time
+import hashlib
+import hmac
 from collections import defaultdict
 
-from ..database import get_db, User
+from ..database import get_db, User, PasswordResetCode
 from ..config import settings
+from ..mailer import send_recovery_email
 
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
@@ -21,7 +24,6 @@ security = HTTPBearer(auto_error=False)
 # ── Rate limiting & Client IP (Compatible Reverse Proxy) ─────────────────────────
 # { ip: [(timestamp, ...), ...] }
 _login_attempts: dict = defaultdict(list)
-_user_token_revoked_after: dict = {}  # { user_id: timestamp_revocation }
 
 def _get_client_ip(request: Request) -> str:
     """Extrait la véritable IP client en tenant compte des reverse proxies si activé."""
@@ -64,7 +66,8 @@ class RefreshRequest(BaseModel):
 
 
 # ── JWT helpers ────────────────────────────────────────────────────────────────
-def create_token(user_id: int, token_type: str = "access") -> str:
+def create_token(user_id: int, token_type: str = "access",
+                 token_version: int = 0) -> str:
     now = datetime.utcnow()
     expire = now + (
         timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -77,6 +80,8 @@ def create_token(user_id: int, token_type: str = "access") -> str:
             "type": token_type,
             "exp": expire,
             "iat": int(now.timestamp()),
+            # Permet d'invalider toutes les sessions d'un coup (reset, logout)
+            "ver": int(token_version or 0),
         },
         settings.SECRET_KEY, algorithm="HS256"
     )
@@ -110,15 +115,18 @@ async def get_current_user(
 
     user_id = int(payload["sub"])
 
-    # Vérification de révocation de session (après déconnexion)
-    iat = payload.get("iat")
-    if iat and user_id in _user_token_revoked_after:
-        if iat < _user_token_revoked_after[user_id]:
-            raise HTTPException(status_code=401, detail="Session révoquée. Veuillez vous reconnecter.")
-
     user = await db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Utilisateur introuvable")
+
+    # Toute réinitialisation / déconnexion incrémente token_version :
+    # les anciens JWT sont immédiatement refusés, même sur un autre worker.
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        raise HTTPException(
+            status_code=401,
+            detail="Session expirée. Veuillez vous reconnecter.",
+        )
+
     user.last_seen = datetime.utcnow()
     await db.commit()
     return user
@@ -138,8 +146,6 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     _check_rate_limit(client_ip)
 
     identifier = req.username.strip()
-
-    from sqlalchemy import or_
 
     if settings.REQUIRE_EMAIL_LOGIN:
         # Mode final : uniquement par email
@@ -167,8 +173,8 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     _login_attempts.pop(client_ip, None)
 
     return TokenResponse(
-        accesstoken=create_token(user.id, "access"),
-        refreshtoken=create_token(user.id, "refresh"),
+        accesstoken=create_token(user.id, "access", user.token_version),
+        refreshtoken=create_token(user.id, "refresh", user.token_version),
         user={"id": user.id, "username": user.username, "role": user.role, "can_download": user.can_download}
     )
 
@@ -180,18 +186,17 @@ async def refresh_token(req: RefreshRequest, db: AsyncSession = Depends(get_db))
         raise HTTPException(status_code=401, detail="Token de refresh invalide")
     user_id = int(payload["sub"])
 
-    # Vérification de révocation de session
-    iat = payload.get("iat")
-    if iat and user_id in _user_token_revoked_after:
-        if iat < _user_token_revoked_after[user_id]:
-            raise HTTPException(status_code=401, detail="Session révoquée. Veuillez vous reconnecter.")
-
     user = await db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Utilisateur introuvable")
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        raise HTTPException(
+            status_code=401,
+            detail="Session expirée. Veuillez vous reconnecter.",
+        )
     return {
-        "accesstoken":  create_token(user.id, "access"),
-        "refreshtoken": create_token(user.id, "refresh"),
+        "accesstoken":  create_token(user.id, "access", user.token_version),
+        "refreshtoken": create_token(user.id, "refresh", user.token_version),
     }
 
 
@@ -231,10 +236,322 @@ async def list_users_without_email(
     }
 
 
+@router.get("/recover/status")
+async def recovery_status():
+    """Indique si la récupération par email est disponible sur ce serveur."""
+    return {
+        "enabled": settings.smtp_configured,
+        "code_ttl_minutes": settings.RECOVERY_CODE_TTL_MINUTES,
+        "min_password_length": settings.RECOVERY_MIN_PASSWORD_LENGTH,
+    }
+
+
+# ── Récupération de compte (mot de passe / nom d'utilisateur) ─────────────────
+#
+# Sécurité :
+#   • réponse TOUJOURS identique → pas d'énumération des comptes ;
+#   • code 6 chiffres CSPRNG, stocké haché (HMAC-SHA256), expiration courte ;
+#   • usage unique + 5 tentatives maximum ;
+#   • throttling par IP et par compte (anti-spam / anti-bruteforce) ;
+#   • le mot de passe n'est JAMAIS envoyé par email ;
+#   • après réinitialisation, toutes les sessions existantes sont révoquées.
+
+_RECOVER_GENERIC_MESSAGE = (
+    "Si un compte est associé à cette adresse, un email contenant votre nom "
+    "d'utilisateur et un code de réinitialisation vient d'être envoyé."
+)
+
+_recover_ip_attempts: dict = defaultdict(list)
+
+
+def _check_recover_ip_rate(ip: str) -> None:
+    now = time.time()
+    window = settings.RECOVERY_IP_RATE_WINDOW
+    _recover_ip_attempts[ip] = [
+        t for t in _recover_ip_attempts[ip] if now - t < window
+    ]
+    if len(_recover_ip_attempts[ip]) >= settings.RECOVERY_IP_RATE_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Trop de demandes. Réessayez dans quelques minutes.",
+            headers={"Retry-After": str(window)},
+        )
+    _recover_ip_attempts[ip].append(now)
+
+
+def _hash_recovery_code(user_id: int, code: str) -> str:
+    """HMAC déterministe : permet de retrouver le code sans le stocker en clair."""
+    return hmac.new(
+        settings.SECRET_KEY.encode(),
+        f"{user_id}:{code}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _normalize_email(value: str) -> str:
+    return (value or "").strip().lower()
+
+
+def _valid_email(value: str) -> bool:
+    if not value or len(value) > 200 or value.count("@") != 1:
+        return False
+    local, domain = value.split("@", 1)
+    return bool(local) and "." in domain and not domain.startswith(".")
+
+
+class RecoverRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    code: str
+    new_password: str
+
+
+class AdminResetPasswordRequest(BaseModel):
+    username: str   # nom d'utilisateur OU email
+    new_password: str
+
+
+@router.post("/recover")
+async def recover_account(
+    req: RecoverRequest,
+    request: Request,
+    background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """Envoie le nom d'utilisateur + un code de réinitialisation par email.
+
+    La réponse est volontairement générique, que le compte existe ou non.
+    """
+    if not settings.smtp_configured:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "La récupération par email n'est pas configurée sur ce serveur. "
+                "Contactez l'administrateur pour réinitialiser votre mot de passe."
+            ),
+        )
+
+    email = _normalize_email(req.email)
+    if not _valid_email(email):
+        raise HTTPException(status_code=400, detail="Adresse email invalide.")
+
+    _check_recover_ip_rate(_get_client_ip(request))
+
+    user = (await db.execute(
+        select(User).where(func.lower(User.email) == email)
+    )).scalar_one_or_none()
+
+    if user and user.is_active and user.email:
+        now = datetime.utcnow()
+        latest = (await db.execute(
+            select(PasswordResetCode)
+            .where(PasswordResetCode.user_id == user.id)
+            .order_by(PasswordResetCode.created_at.desc())
+            .limit(1)
+        )).scalars().first()
+        count_hour = (await db.execute(
+            select(func.count(PasswordResetCode.id)).where(
+                PasswordResetCode.user_id == user.id,
+                PasswordResetCode.created_at >= now - timedelta(hours=1),
+            )
+        )).scalar() or 0
+
+        cooldown_ok = (
+            latest is None
+            or (now - latest.created_at).total_seconds()
+            >= settings.RECOVERY_REQUEST_COOLDOWN_SECONDS
+        )
+
+        if cooldown_ok and count_hour < settings.RECOVERY_REQUEST_MAX_PER_HOUR:
+            # Un seul code valide à la fois.
+            await db.execute(
+                update(PasswordResetCode)
+                .where(
+                    PasswordResetCode.user_id == user.id,
+                    PasswordResetCode.used_at.is_(None),
+                )
+                .values(used_at=now)
+            )
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            db.add(PasswordResetCode(
+                user_id=user.id,
+                code_hash=_hash_recovery_code(user.id, code),
+                expires_at=now + timedelta(
+                    minutes=settings.RECOVERY_CODE_TTL_MINUTES
+                ),
+                requested_ip=_get_client_ip(request),
+            ))
+            await db.commit()
+
+            # Envoi après la réponse : la latence (parfois plusieurs
+            # secondes) du serveur SMTP ne permet pas de déduire si
+            # l'adresse existe.
+            background.add_task(
+                send_recovery_email,
+                user.email,
+                user.username,
+                code,
+                settings.RECOVERY_CODE_TTL_MINUTES,
+            )
+
+    return {"message": _RECOVER_GENERIC_MESSAGE}
+
+
+@router.post("/reset-password")
+async def reset_password_with_code(
+    req: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Vérifie le code reçu par email et définit le nouveau mot de passe."""
+    _check_recover_ip_rate(_get_client_ip(request))
+
+    email = _normalize_email(req.email)
+    code = (req.code or "").strip().replace(" ", "")
+    new_password = req.new_password or ""
+
+    if len(new_password) < settings.RECOVERY_MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Le nouveau mot de passe doit contenir au moins "
+                f"{settings.RECOVERY_MIN_PASSWORD_LENGTH} caractères."
+            ),
+        )
+    if len(new_password) > 200:
+        raise HTTPException(status_code=400, detail="Mot de passe trop long.")
+    if len(code) != 6 or not code.isdigit():
+        raise HTTPException(
+            status_code=400,
+            detail="Code invalide ou expiré.",
+        )
+
+    generic_error = HTTPException(
+        status_code=400,
+        detail="Code invalide ou expiré. Demandez un nouveau code.",
+    )
+
+    if not _valid_email(email):
+        raise generic_error
+
+    user = (await db.execute(
+        select(User).where(func.lower(User.email) == email)
+    )).scalar_one_or_none()
+    if not user or not user.is_active:
+        raise generic_error
+
+    now = datetime.utcnow()
+    entry = (await db.execute(
+        select(PasswordResetCode)
+        .where(
+            PasswordResetCode.user_id == user.id,
+            PasswordResetCode.used_at.is_(None),
+            PasswordResetCode.expires_at > now,
+        )
+        .order_by(PasswordResetCode.created_at.desc())
+        .limit(1)
+    )).scalars().first()
+
+    if entry is None:
+        raise generic_error
+
+    if entry.attempts >= settings.RECOVERY_CODE_MAX_ATTEMPTS:
+        entry.used_at = now
+        await db.commit()
+        raise generic_error
+
+    expected = _hash_recovery_code(user.id, code)
+    if not hmac.compare_digest(entry.code_hash, expected):
+        entry.attempts = (entry.attempts or 0) + 1
+        if entry.attempts >= settings.RECOVERY_CODE_MAX_ATTEMPTS:
+            entry.used_at = now
+        await db.commit()
+        raise generic_error
+
+    # Succès : code consommé, mot de passe remplacé, sessions révoquées.
+    entry.used_at = now
+    await db.execute(
+        update(PasswordResetCode)
+        .where(
+            PasswordResetCode.user_id == user.id,
+            PasswordResetCode.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    user.password = bcrypt.hashpw(
+        new_password.encode(), bcrypt.gensalt()
+    ).decode()
+    user.token_version = (user.token_version or 0) + 1
+    await db.commit()
+
+    # Connexion immédiate avec les nouveaux identifiants.
+    return TokenResponse(
+        accesstoken=create_token(user.id, "access", user.token_version),
+        refreshtoken=create_token(user.id, "refresh", user.token_version),
+        user={
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+            "can_download": user.can_download,
+        },
+    )
+
+
+@router.post("/admin/reset-password")
+async def admin_reset_password(
+    req: AdminResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """[Admin] Réinitialise le mot de passe d'un utilisateur (secours).
+
+    Utile pour les comptes sans email ou si le SMTP n'est pas configuré.
+    """
+    identifier = (req.username or "").strip()
+    if not identifier:
+        raise HTTPException(status_code=400, detail="Nom d'utilisateur requis.")
+    if len(req.new_password or "") < settings.RECOVERY_MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Le nouveau mot de passe doit contenir au moins "
+                f"{settings.RECOVERY_MIN_PASSWORD_LENGTH} caractères."
+            ),
+        )
+
+    user = (await db.execute(
+        select(User).where(or_(
+            User.username == identifier,
+            func.lower(User.email) == identifier.lower(),
+        ))
+    )).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+
+    user.password = bcrypt.hashpw(
+        req.new_password.encode(), bcrypt.gensalt()
+    ).decode()
+    user.token_version = (user.token_version or 0) + 1
+    await db.commit()
+
+    return {
+        "ok": True,
+        "username": user.username,
+        "message": f"Mot de passe de '{user.username}' réinitialisé.",
+    }
+
+
 @router.post("/logout")
-async def logout(user: User = Depends(get_current_user)):
-    """Invalide immédiatement les tokens actifs de l'utilisateur."""
-    _user_token_revoked_after[user.id] = time.time()
+async def logout(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Invalide immédiatement tous les tokens actifs de l'utilisateur."""
+    user.token_version = (user.token_version or 0) + 1
+    await db.commit()
     return {"message": "Deconnecte"}
 
 
@@ -254,8 +571,8 @@ async def setup(req: SetupRequest, db: AsyncSession = Depends(get_db)):
     await db.refresh(user)
     return {
         "message":      f"Admin '{req.username}' cree",
-        "accesstoken":  create_token(user.id, "access"),
-        "refreshtoken": create_token(user.id, "refresh"),
+        "accesstoken":  create_token(user.id, "access", user.token_version),
+        "refreshtoken": create_token(user.id, "refresh", user.token_version),
     }
 
 
@@ -306,6 +623,7 @@ async def get_stream_token(user: User = Depends(get_current_user)):
             "sub": str(user.id),
             "type": "stream",
             "exp": dt.datetime.utcnow() + dt.timedelta(minutes=15),
+            "ver": int(user.token_version or 0),
         },
         settings.SECRET_KEY,
         algorithm="HS256",
@@ -327,8 +645,8 @@ async def pair_with_code(code: str, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Utilisateur introuvable")
     del _pair_codes[code]
     return {
-        "accesstoken":  create_token(user.id, "access"),
-        "refreshtoken": create_token(user.id, "refresh"),
+        "accesstoken":  create_token(user.id, "access", user.token_version),
+        "refreshtoken": create_token(user.id, "refresh", user.token_version),
         "user": {"id": user.id, "username": user.username, "role": user.role, "can_download": user.can_download},
     }
 
@@ -447,8 +765,8 @@ async def poll_tv_pair(code: str, db: AsyncSession = Depends(get_db)):
             raise HTTPException(status_code=400, detail="Utilisateur introuvable.")
         return {
             "status":       "approved",
-            "accesstoken":  create_token(user.id, "access"),
-            "refreshtoken": create_token(user.id, "refresh"),
+            "accesstoken":  create_token(user.id, "access", user.token_version),
+            "refreshtoken": create_token(user.id, "refresh", user.token_version),
             "user": {
                 "id":           user.id,
                 "username":     user.username,

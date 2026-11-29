@@ -4,7 +4,8 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import DeclarativeBase, relationship
 # pyrefly: ignore [missing-import]
 from sqlalchemy import (Column, Integer, String, Boolean, DateTime,
-                         ForeignKey, Text, BigInteger, Index, UniqueConstraint)
+                         ForeignKey, Text, BigInteger, Index, UniqueConstraint,
+                         text)
 from datetime import datetime
 from .config import settings
 
@@ -40,6 +41,10 @@ class User(Base):
     last_seen  = Column(DateTime, nullable=True)
     is_active  = Column(Boolean, default=True)
     can_download = Column(Boolean, default=False)
+    # Incrémenté à chaque déconnexion / réinitialisation de mot de passe :
+    # invalide immédiatement tous les JWT existants (y compris multi-workers).
+    token_version = Column(Integer, nullable=False, default=0,
+                           server_default=text('0'))
 
 
 class Artist(Base):
@@ -188,10 +193,76 @@ class TvPairCode(Base):
     expires_at = Column(DateTime, nullable=False)
 
 
+class PasswordResetCode(Base):
+    """
+    Code à 6 chiffres pour récupérer un compte (mot de passe oublié).
+
+    Sécurité :
+      • code généré par `secrets` (CSPRNG) ;
+      • stocké **haché** (HMAC-SHA256 + SECRET_KEY), jamais en clair ;
+      • expiration courte, usage unique, nombre de tentatives limité ;
+      • stocké en DB pour être partagé entre tous les workers uvicorn.
+    """
+    __tablename__ = "password_reset_codes"
+    id           = Column(Integer, primary_key=True, index=True)
+    user_id      = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                          nullable=False, index=True)
+    code_hash    = Column(String(64), nullable=False)
+    attempts     = Column(Integer, nullable=False, default=0,
+                          server_default=text('0'))
+    used_at      = Column(DateTime, nullable=True)
+    created_at   = Column(DateTime, default=datetime.utcnow, nullable=False,
+                          server_default=text('CURRENT_TIMESTAMP'),
+                          index=True)
+    expires_at   = Column(DateTime, nullable=False)
+    requested_ip = Column(String(64), nullable=True)
+
+
 async def init_db():
-    """Crée les tables si elles n'existent pas (idempotent)."""
+    """Crée les tables si elles n'existent pas (idempotent).
+
+    Sur PostgreSQL, un verrou consultatif protège l'initialisation lorsque
+    plusieurs workers uvicorn démarrent en même temps (évite la course
+    « duplicate table » au premier lancement d'une nouvelle version).
+    """
     async with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            await conn.execute(text("SELECT pg_advisory_xact_lock(948372)"))
         await conn.run_sync(Base.metadata.create_all, checkfirst=True)
+        await conn.run_sync(_ensure_user_token_version)
+        await conn.run_sync(_ensure_recovery_indexes)
+
+
+def _ensure_recovery_indexes(sync_conn):
+    """Complète les index de `password_reset_codes` sur une base existante.
+
+    `create_all(checkfirst=True)` ignore entièrement une table déjà présente,
+    **index compris**. Si la table a été créée à la main (ou par une version
+    antérieure), les index manquent et ne seraient jamais recréés. Les
+    `CREATE INDEX IF NOT EXISTS` sont idempotents et sans verrouillage long.
+    """
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS ix_password_reset_codes_id "
+        "ON password_reset_codes (id)",
+        "CREATE INDEX IF NOT EXISTS ix_password_reset_codes_user_id "
+        "ON password_reset_codes (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_password_reset_codes_created_at "
+        "ON password_reset_codes (created_at)",
+    ):
+        sync_conn.execute(text(stmt))
+
+
+def _ensure_user_token_version(sync_conn):
+    """Ajoute `users.token_version` aux bases existantes (migration légère).
+
+    Évite un crash au démarrage si `alembic upgrade` n'a pas encore été lancé.
+    """
+    from sqlalchemy import inspect, text as sa_text
+    columns = {c["name"] for c in inspect(sync_conn).get_columns("users")}
+    if "token_version" not in columns:
+        sync_conn.execute(sa_text(
+            "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"
+        ))
 
 
 

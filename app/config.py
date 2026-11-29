@@ -59,6 +59,32 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT: int = 5
     LOGIN_RATE_WINDOW: int = 60
 
+    # ── Récupération de compte (mot de passe / nom d'utilisateur) ─────────────
+    # Envoi d'emails via SMTP. Laisser SMTP_HOST vide désactive la récupération
+    # en libre-service (seul l'admin peut alors réinitialiser un mot de passe).
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    # Ex : "Askaria <no-reply@mondomaine.fr>"
+    SMTP_FROM: str = ""
+    SMTP_STARTTLS: bool = True      # port 587 (recommandé)
+    SMTP_SSL: bool = False          # port 465 (TLS implicite)
+    SMTP_TIMEOUT: int = 15
+
+    # Code de réinitialisation : 6 chiffres, usage unique, stocké haché.
+    RECOVERY_CODE_TTL_MINUTES: int = 15
+    RECOVERY_CODE_MAX_ATTEMPTS: int = 5
+    RECOVERY_REQUEST_COOLDOWN_SECONDS: int = 60   # 1 email / minute / compte
+    RECOVERY_REQUEST_MAX_PER_HOUR: int = 5        # 5 emails / heure / compte
+    RECOVERY_IP_RATE_LIMIT: int = 10              # demandes / IP / fenêtre
+    RECOVERY_IP_RATE_WINDOW: int = 900            # 15 minutes
+    RECOVERY_MIN_PASSWORD_LENGTH: int = 8
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.SMTP_HOST.strip() and self.SMTP_FROM.strip())
+
     @property
     def music_dirs_list(self) -> List[str]:
         return [d.strip() for d in self.MUSIC_DIRS.split(";") if d.strip()]

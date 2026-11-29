@@ -94,6 +94,14 @@ services:
 3. Remplacez `REMPLACEZ-PAR-VOTRE-CLE-GENEREE` par la clé de l'étape 2.2
 4. Cliquer **Install**
 
+> ⚠️ **Ne jamais mettre de secret dans un `docker-compose.yml` versionné.**
+> Le dépôt GitHub est **public** : tout ce qui y est écrit est lisible par tous.
+> Placez `SECRET_KEY`, `DATABASE_URL`, `DEEZER_ARL`, `SMTP_PASSWORD` et les clés
+> Last.fm dans les **variables d'environnement de l'app TrueNAS** (ou dans un
+> fichier `.env` non versionné), jamais dans le compose du dépôt.
+> Un secret exposé doit être **révoqué puis remplacé**, pas seulement supprimé
+> du fichier : il reste dans l'historique Git et dans les images déjà publiées.
+
 ### 2.4 Vérifier
 
 Dans **Apps**, attendez que le statut passe à **Running**.
@@ -162,6 +170,89 @@ Puis lancez un scan incrémental depuis le panel Admin du lecteur web.
 
 ---
 
+## PARTIE 7 — Récupération de compte (mot de passe / nom d'utilisateur)
+
+Sans configuration supplémentaire, un utilisateur qui oublie son mot de passe
+ou son nom d'utilisateur ne peut plus se connecter. Askaria propose deux
+solutions :
+
+### A. Récupération en libre-service par email (recommandé)
+
+Renseignez les variables SMTP dans l'environnement du conteneur
+(`docker-compose.yml` ou variables TrueNAS) :
+
+```yaml
+SMTP_HOST: "smtp.exemple.fr"
+SMTP_PORT: "587"          # 587 = STARTTLS, 465 = SSL
+SMTP_USER: "no-reply@exemple.fr"
+SMTP_PASSWORD: "mot-de-passe-smtp"
+SMTP_FROM: "Askaria <no-reply@exemple.fr>"
+SMTP_STARTTLS: "true"
+SMTP_SSL: "false"
+```
+
+Exemples de fournisseurs : Brevo, OVH, Infomaniak, Mailgun (SMTP), Gmail
+(mot de passe d'application). Évitez d'utiliser votre boîte personnelle :
+créez une adresse dédiée.
+
+Dans l'app mobile : **Connexion → Identifiants oubliés ?**.
+L'utilisateur saisit l'email de son compte et reçoit :
+
+- son **nom d'utilisateur** ;
+- un **code à 6 chiffres** valable 15 minutes.
+
+Il choisit ensuite un nouveau mot de passe. En cas de succès, il est
+directement connecté et **toutes ses anciennes sessions sont révoquées**.
+
+Garanties de sécurité :
+
+- réponse toujours identique → impossible de deviner quels comptes existent ;
+- code généré cryptographiquement, stocké **haché** en base ;
+- usage unique, 5 tentatives maximum, expiration courte ;
+- limitation par IP et par compte (anti-spam / anti-bruteforce) ;
+- le mot de passe n'est jamais envoyé par email ;
+- `users.token_version` invalide les JWT existants, même avec plusieurs
+  workers uvicorn.
+
+> Si `SMTP_HOST` est vide, l'app affiche un message invitant à contacter
+> l'administrateur ; la récupération par email est simplement désactivée.
+
+### B. Réinitialisation par l'administrateur (secours)
+
+Pour un compte sans email, ou si le SMTP n'est pas configuré :
+
+```bash
+docker compose exec askariserver python -m app.cli reset-password <username>
+```
+
+Le mot de passe est demandé de façon interactive (jamais dans l'historique
+shell) et toutes les sessions du compte sont révoquées.
+
+Un admin connecté peut aussi utiliser :
+
+```
+POST /auth/admin/reset-password
+{"username": "<username ou email>", "new_password": "..."}
+```
+
+### Migration de base de données
+
+La fonctionnalité ajoute `users.token_version` et la table
+`password_reset_codes`. **Le serveur crée automatiquement ce qui manque au
+démarrage**, y compris sur une base existante : un simple redémarrage du
+conteneur suffit.
+
+Pour un environnement de développement disposant du dépôt complet, vous
+pouvez aussi lancer :
+
+```bash
+alembic upgrade head
+```
+
+> La migration `003_require_email` doit avoir été appliquée avant `004`.
+
+---
+
 ## Variables d'environnement
 
 | Variable | Défaut | Description |
@@ -175,6 +266,13 @@ Puis lancez un scan incrémental depuis le panel Admin du lecteur web.
 | `LYRICS_ON_SCAN` | `true` | Télécharger paroles au scan |
 | `ALLOW_REGISTRATION` | `false` | Inscription libre |
 | `MAX_USERS` | `10` | Limite utilisateurs |
+| `SMTP_HOST` | — | Serveur SMTP (vide = récupération désactivée) |
+| `SMTP_PORT` | `587` | Port SMTP (587 STARTTLS, 465 SSL) |
+| `SMTP_USER` | — | Identifiant SMTP |
+| `SMTP_PASSWORD` | — | Mot de passe SMTP |
+| `SMTP_FROM` | — | Expéditeur, ex. `Askaria <no-reply@ex.fr>` |
+| `RECOVERY_CODE_TTL_MINUTES` | `15` | Durée de validité du code |
+| `RECOVERY_MIN_PASSWORD_LENGTH` | `8` | Longueur minimale du nouveau mot de passe |
 | `LASTFM_API_KEY` | — | API Key Last.fm |
 | `LASTFM_API_SECRET` | — | Secret Last.fm |
 | `LASTFM_USERNAME` | — | Pseudo Last.fm |

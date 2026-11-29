@@ -580,7 +580,7 @@ async def create_user(body: UserCreate, db: AsyncSession = Depends(get_db),
     await db.refresh(user)
     return {"ok": True,
             "user": {"id": user.id, "username": user.username, "role": user.role},
-            "accesstoken": create_token(user.id, "access")}
+            "accesstoken": create_token(user.id, "access", user.token_version)}
 
 @users_router.delete("/users/{user_id}")
 async def delete_user(user_id: int, hard_delete: bool = False, db: AsyncSession = Depends(get_db),
