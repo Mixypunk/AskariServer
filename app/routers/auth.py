@@ -243,6 +243,7 @@ async def recovery_status():
         "enabled": settings.smtp_configured,
         "code_ttl_minutes": settings.RECOVERY_CODE_TTL_MINUTES,
         "min_password_length": settings.RECOVERY_MIN_PASSWORD_LENGTH,
+        "request_cooldown_seconds": settings.RECOVERY_REQUEST_COOLDOWN_SECONDS,
     }
 
 
