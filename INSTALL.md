@@ -136,8 +136,85 @@ git commit -m "description du changement"
 git push origin main
 ```
 
-GitHub Actions rebuild automatiquement (~5 min), puis dans TrueNAS :
-**Apps** → **askariserver** → **Stop** → **Start**
+GitHub Actions reconstruit automatiquement l'image (~5 min), puis **redéployer
+l'app sur TrueNAS** (voir ci-dessous).
+
+### Pourquoi il n'y a pas de bouton « Update »
+
+`askariserver` est une **custom app** (installée depuis un YAML) : TrueNAS n'a
+aucune métadonnée de version pour ce type d'app, donc le bouton « Update » du
+catalogue n'apparaît pas. **Il est inutile de supprimer l'app et de recoller le
+YAML** : `app.redeploy` fait la même chose sans rien perdre.
+
+> ⚠️ **Stop → Start ne télécharge PAS la nouvelle image.** Le pull policy par
+> défaut est *« Only pull image if not present on host »* : le conteneur
+> redémarre sur l'ancienne image locale. C'est la cause du fameux « j'ai poussé
+> mais rien ne change ».
+
+### Procédure correcte (SSH sur le NAS)
+
+```bash
+# 1. Redéployer l'app : stop → pull des images → restart
+sudo midclt call app.redeploy askariaserver
+```
+
+Le volume musique (`/music`), le dossier `/data`, la base PostgreSQL, les
+variables d'environnement et toutes les données sont **conservés**.
+
+Nom exact de l'app si besoin :
+
+```bash
+sudo midclt call app.query \
+  | python3 -c "import json,sys;print([a['name'] for a in json.load(sys.stdin)])"
+```
+
+Vérifier que la nouvelle version tourne :
+
+```bash
+curl http://IP_DU_NAS:7777/health
+curl http://IP_DU_NAS:7777/auth/recover/status   # doit exposer request_cooldown_seconds
+```
+
+### Alternative : Pull Policy « Always »
+
+Dans le YAML de l'app, sur le service :
+
+```yaml
+    image: ghcr.io/mixypunk/askariserver:latest
+    pull_policy: always
+```
+
+(ou UI : *Pull Policy* → *Always pull image even if present on host*).
+`Stop → Start` suffit alors, mais Docker revérifie le manifeste à **chaque**
+démarrage et l'app redémarre plus lentement.
+
+### Automatiser la mise à jour (facultatif)
+
+**Tâches** → **Cron Jobs**, utilisateur `root`, commande :
+
+```bash
+midclt call app.redeploy askariaserver
+```
+
+Pour éviter un redémarrage inutile quand l'image n'a pas changé, comparer les
+digests avant (script `/mnt/pool/scripts/askaria-update.sh`) :
+
+```bash
+#!/bin/bash
+APP="askariaserver"; REPO="mixypunk/askariserver"; IMAGE="ghcr.io/$REPO:latest"
+TOKEN=$(curl -fsSL "https://ghcr.io/token?scope=repository:$REPO:pull&service=ghcr.io" \
+        | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+REMOTE=$(curl -fsSI -H "Authorization: Bearer $TOKEN" \
+        -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+        "https://ghcr.io/v2/$REPO/manifests/latest" \
+        | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')
+LOCAL=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" 2>/dev/null | sed 's/.*@//')
+[ "$LOCAL" = "$REMOTE" ] && { echo "a jour ($REMOTE)"; exit 0; }
+echo "nouvelle image $REMOTE -> redeploy"
+midclt call app.redeploy "$APP"
+```
+
+> Le script suppose le paquet GHCR **public** (sinon ajouter un `docker login ghcr.io`).
 
 ---
 

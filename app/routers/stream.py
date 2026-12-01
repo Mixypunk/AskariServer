@@ -1,7 +1,9 @@
 import asyncio
 import os
 import logging
+import unicodedata
 from pathlib import Path
+from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -243,6 +245,47 @@ def _mime_for(filepath: str) -> str:
         ".opus": "audio/opus",
     }.get(ext, "audio/mpeg")
 
+
+def _content_disposition(filename: str) -> str:
+    """Construit un Content-Disposition sûr pour tout type de titre.
+
+    Les en-têtes HTTP n'acceptent que du latin-1 : un titre contenant des
+    caractères hors latin-1 (cyrillique, CJK, emoji, apostrophe typographique,
+    œ, …) faisait lever ``UnicodeEncodeError`` à Starlette et donc échouer
+    tout le téléchargement. On fournit :
+      • un ``filename=`` ASCII pur (translittéré, sans caractère interdit) ;
+      • un ``filename*=UTF-8''…`` RFC 5987 avec le vrai nom.
+    """
+    ascii_map = str.maketrans({
+        "œ": "oe", "Œ": "OE", "æ": "ae", "Æ": "AE", "ß": "ss",
+        "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D",
+        "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th",
+    })
+
+    def _to_ascii(value: str) -> str:
+        normalized = unicodedata.normalize("NFKD", value.translate(ascii_map))
+        value = normalized.encode("ascii", "ignore").decode("ascii")
+        return "".join(
+            ch if (ch.isalnum() or ch in " ._-()[]") else "_"
+            for ch in value
+        ).strip()
+
+    stem, dot, ext = filename.rpartition(".")
+    if not dot:
+        stem, ext = filename, ""
+
+    ascii_stem = _to_ascii(stem)
+    if not any(ch.isalnum() for ch in ascii_stem):
+        ascii_stem = "track"
+    ascii_ext = "".join(ch for ch in _to_ascii(ext) if ch.isalnum()).lower()
+    ascii_name = f"{ascii_stem}.{ascii_ext}" if ascii_ext else ascii_stem
+
+    return (
+        f'attachment; filename="{ascii_name}"; '
+        f"filename*=UTF-8''{quote(filename, safe='')}"
+    )
+
+
 @router.get("/download/{song_hash}")
 async def download_track(
     song_hash: str,
@@ -280,9 +323,8 @@ async def download_track(
 
     return FileResponse(
         path=song.filepath,
-        media_type="audio/mpeg",
-        filename=safe_name,
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+        media_type=_mime_for(song.filepath),
+        headers={"Content-Disposition": _content_disposition(safe_name)},
     )
 
 @router.get("/waveform/{song_hash}")
