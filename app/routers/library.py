@@ -661,7 +661,8 @@ async def reorder_playlist(
     result = await db.execute(
         select(PlaylistEntry).where(PlaylistEntry.playlist_id == playlist_id).order_by(PlaylistEntry.position))
     entries = result.scalars().all()
-    if body.old_index < len(entries) and body.new_index < len(entries):
+    if (0 <= body.old_index < len(entries)
+            and 0 <= body.new_index < len(entries)):
         entry = entries.pop(body.old_index)
         entries.insert(body.new_index, entry)
         for i, e in enumerate(entries):

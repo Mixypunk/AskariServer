@@ -347,7 +347,15 @@ async def play_history(
     items = []
     for history, song in result.all():
         d = song_to_dict(song)
-        d["played_at"] = history.played_at.isoformat()
+        played = history.played_at
+        if played is None:
+            d["played_at"] = None
+        elif played.tzinfo is None:
+            # Colonne SQLite naïve mais stockée en UTC : le suffixe Z permet
+            # au client de convertir correctement vers l'heure locale.
+            d["played_at"] = played.isoformat() + "Z"
+        else:
+            d["played_at"] = played.isoformat()
         items.append(d)
     return {"items": items}
 

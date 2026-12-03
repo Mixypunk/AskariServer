@@ -96,10 +96,11 @@ def decode_token(token: str) -> Optional[dict]:
         raise HTTPException(status_code=401, detail="Token invalide")
 
 
-async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    token: Optional[str] = Query(default=None),
-    db: AsyncSession = Depends(get_db)
+async def _resolve_user(
+    credentials: Optional[HTTPAuthorizationCredentials],
+    token: Optional[str],
+    db: AsyncSession,
+    allowed_types: tuple,
 ) -> User:
     raw_token = None
     if credentials:
@@ -110,7 +111,7 @@ async def get_current_user(
         raise HTTPException(status_code=401, detail="Non authentifie")
 
     payload = decode_token(raw_token)
-    if payload.get("type") not in ("access", "stream"):
+    if payload.get("type") not in allowed_types:
         raise HTTPException(status_code=401, detail="Token invalide")
 
     user_id = int(payload["sub"])
@@ -130,6 +131,30 @@ async def get_current_user(
     user.last_seen = datetime.utcnow()
     await db.commit()
     return user
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    token: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db)
+) -> User:
+    # Un token de type `stream` (15 min, destiné aux URLs audio) ne doit
+    # JAMAIS ouvrir les routes API classiques : un lien partagé donnerait
+    # sinon un accès complet au compte.
+    return await _resolve_user(credentials, token, db, ("access",))
+
+
+async def get_stream_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    token: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db)
+) -> User:
+    """Comme `get_current_user`, mais accepte aussi les tokens `stream`.
+
+    À réserver aux routes de lecture média (/stream, /file, /download,
+    /waveform) qui reçoivent le token en query string.
+    """
+    return await _resolve_user(credentials, token, db, ("access", "stream"))
 
 
 async def require_admin(user: User = Depends(get_current_user)) -> User:

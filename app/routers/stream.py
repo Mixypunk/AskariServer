@@ -12,7 +12,7 @@ from datetime import datetime
 
 from ..database import get_db, Song, PlayHistory, User, AsyncSessionLocal
 from sqlalchemy.orm import selectinload
-from ..routers.auth import get_current_user
+from ..routers.auth import get_stream_user
 from ..config import settings
 
 router = APIRouter()
@@ -57,7 +57,7 @@ async def stream_song(
     request: Request,
     quality: str = "lossless",
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_stream_user),
 ):
     song = await db.get(Song, song_id)
     if not song:
@@ -79,7 +79,7 @@ async def stream_by_hash(
     request: Request,
     bitrate: str = "0",
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_stream_user),
 ):
     result = await db.execute(select(Song).where(Song.hash == song_hash))
     song = result.scalar_one_or_none()
@@ -105,11 +105,29 @@ async def _stream_file(request: Request, filepath: str) -> Response:
     range_header = request.headers.get("range")
 
     if range_header:
-        range_val = range_header.replace("bytes=", "")
+        range_val = range_header.replace("bytes=", "").split(",")[0].strip()
         parts = range_val.split("-")
-        start = int(parts[0]) if parts[0] else 0
-        end = int(parts[1]) if len(parts) > 1 and parts[1] else file_size - 1
+        try:
+            if parts[0] == "" and len(parts) > 1 and parts[1]:
+                # Suffix range : `bytes=-500` = 500 derniers octets.
+                suffix = int(parts[1])
+                start = max(file_size - suffix, 0)
+                end = file_size - 1
+            else:
+                start = int(parts[0]) if parts[0] else 0
+                end = int(parts[1]) if len(parts) > 1 and parts[1] else file_size - 1
+        except (ValueError, IndexError):
+            # Range malformé → 416 plutôt qu'une 500.
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
         end = min(end, file_size - 1)
+        if start < 0 or start > end:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
         length = end - start + 1
 
         def iterfile():
@@ -290,7 +308,7 @@ def _content_disposition(filename: str) -> str:
 async def download_track(
     song_hash: str,
     db:   AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_stream_user),
 ):
     """Téléchargement complet du fichier audio (pour lecture offline)."""
     if not user.can_download:
@@ -331,7 +349,7 @@ async def download_track(
 async def get_waveform(
     song_hash: str,
     db:   AsyncSession = Depends(get_db),
-    _:    User = Depends(get_current_user),
+    _:    User = Depends(get_stream_user),
     settings_cfg = Depends(lambda: None),
 ):
     """Retourne les peaks audio normalisés (100 points) pour la seekbar."""
