@@ -10,21 +10,6 @@ git push  →  GitHub Actions build  →  GHCR image  →  TrueNAS Custom App
 
 ---
 
-## PARTIE 1 — Préparer GitHub (une seule fois)
-
-### 1.1 Configurer Git et pousser le code
-
-```bash
-git config --global user.email "votre@email.com"
-git config --global user.name "Mixypunk"
-git init
-git remote add origin https://github.com/Mixypunk/Askariserver.git
-git branch -M main
-git add .
-git commit -m "initial commit"
-git push origin main --force
-```
-
 Si Git demande un mot de passe : utilisez un Personal Access Token GitHub
 (pas votre mot de passe). Créez-en un sur https://github.com/settings/tokens
 avec la permission `repo` cochée.
