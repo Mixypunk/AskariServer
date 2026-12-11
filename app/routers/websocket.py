@@ -2,17 +2,23 @@
 WebSocket — stats temps réel, paroles live, activité utilisateurs
 """
 import asyncio
-import json
 import logging
+from datetime import datetime, timedelta
 from typing import Dict, Set
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..database import get_db, PlayHistory, Song, User
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy import select, update
+
 from ..config import settings
+from ..database import PlayHistory, Song
+from ..rate_limit import advisory_lock
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Une même lecture ne doit être enregistrée qu'une fois (le player envoie des
+# messages de scrobble répétés et le stream enregistre déjà le démarrage).
+PLAY_DEDUPE_SECONDS = 60
 
 
 # ── Gestionnaire de connexions WebSocket ──────────────────────────────────────
@@ -83,13 +89,14 @@ async def websocket_endpoint(ws: WebSocket, token: str):
         await ws.close(code=4001, reason="Token invalide")
         return
 
-    # Vérifier que le type de token est autorisé (pas un refresh token par exemple)
-    token_type = payload.get("type", "access")
-    if token_type not in ("access", "stream"):
+    # Un token `stream` (15 min, destiné aux URLs audio partageables) ne doit
+    # pas ouvrir une session WebSocket persistante.
+    if payload.get("type", "access") != "access":
         await ws.close(code=4001, reason="Type de token invalide pour WebSocket")
         return
 
-    # Vérifier que le compte utilisateur est toujours actif en base
+    # Vérifier que le compte est actif et que le token n'a pas été révoqué
+    # (déconnexion ou réinitialisation de mot de passe → token_version++).
     try:
         from ..database import AsyncSessionLocal, User as UserModel
         async with AsyncSessionLocal() as db:
@@ -97,6 +104,10 @@ async def websocket_endpoint(ws: WebSocket, token: str):
             if not db_user or not getattr(db_user, "is_active", True):
                 await ws.close(code=4001, reason="Compte inactif ou supprimé")
                 return
+            if int(payload.get("ver", 0)) != int(db_user.token_version or 0):
+                await ws.close(code=4001, reason="Session expirée")
+                return
+            is_admin = (db_user.role == "admin")
     except Exception as e:
         logger.warning(f"WS: impossible de vérifier le compte user {user_id}: {e}")
         await ws.close(code=4001, reason="Erreur de validation du compte")
@@ -115,7 +126,7 @@ async def websocket_endpoint(ws: WebSocket, token: str):
         while True:
             try:
                 data = await asyncio.wait_for(ws.receive_json(), timeout=60.0)
-                await _handle_message(ws, user_id, data)
+                await _handle_message(ws, user_id, data, is_admin)
             except asyncio.TimeoutError:
                 # Ping keepalive
                 await ws.send_json({"type": "ping"})
@@ -128,8 +139,10 @@ async def websocket_endpoint(ws: WebSocket, token: str):
         manager.disconnect(ws, user_id)
 
 
-async def _handle_message(ws: WebSocket, user_id: int, data: dict):
+async def _handle_message(ws: WebSocket, user_id: int, data, is_admin: bool):
     """Traiter les messages entrants"""
+    if not isinstance(data, dict):
+        return
     msg_type = data.get("type", "")
 
     if msg_type == "ping":
@@ -141,26 +154,30 @@ async def _handle_message(ws: WebSocket, user_id: int, data: dict):
         await ws.send_json({"type": "scrobble_ok"})
 
     elif msg_type == "now_playing":
-        # Diffuser l'activité aux autres users (si admin)
-        await manager.broadcast({
-            "type": "user_activity",
-            "user_id": user_id,
-            "song_hash": data.get("song_hash"),
-            "song_title": data.get("title"),
-        }, exclude_user=user_id)
+        # Activité partagée uniquement depuis un compte admin (vie privée).
+        if is_admin:
+            await manager.broadcast({
+                "type": "user_activity",
+                "user_id": user_id,
+                "song_hash": data.get("song_hash"),
+                "song_title": data.get("title"),
+            }, exclude_user=user_id)
 
 
 async def _scrobble(user_id: int, data: dict):
-    """Enregistrer un scrobble dans l'historique"""
+    """Enregistrer un scrobble dans l'historique (au plus un par lecture)."""
     try:
         from ..database import AsyncSessionLocal
-        from sqlalchemy import select, update
-        from datetime import datetime
 
-        song_hash = data.get("song_hash", "")
-        position = int(data.get("position", 0))
-        duration = int(data.get("duration", 0))
-        completed = duration > 0 and position / duration > 0.8
+        song_hash = str(data.get("song_hash") or "")
+        if not song_hash:
+            return
+        try:
+            # Validation stricte : un message malformé ne doit pas être compté.
+            max(0, int(data.get("position", 0)))
+            max(0, int(data.get("duration", 0)))
+        except (TypeError, ValueError):
+            return
 
         async with AsyncSessionLocal() as db:
             result = await db.execute(
@@ -169,21 +186,39 @@ async def _scrobble(user_id: int, data: dict):
             if not song:
                 return
 
-            entry = PlayHistory(
-                user_id=user_id,
-                song_id=song.id,
-            )
-            db.add(entry)
+            # Même verrou que /stream : le démarrage et le scrobble d'un même
+            # titre ne peuvent pas être enregistrés deux fois.
+            await advisory_lock(db, f"play:{user_id}:{song.id}")
 
-            if completed:
-                await db.execute(
-                    update(Song)
-                    .where(Song.id == song.id)
-                    .values(
-                        play_count=Song.play_count + 1,
-                        last_played=datetime.utcnow()
-                    )
+            # Fenêtre au moins égale à la durée du titre : le démarrage de la
+            # lecture a déjà été enregistré par /stream ou /file/{hash}/legacy.
+            window = max(PLAY_DEDUPE_SECONDS,
+                         min(int(song.duration or 0) + 30, 3600))
+            cutoff = datetime.utcnow() - timedelta(seconds=window)
+            already = (await db.execute(
+                select(PlayHistory.id).where(
+                    PlayHistory.song_id == song.id,
+                    PlayHistory.user_id == user_id,
+                    PlayHistory.played_at >= cutoff,
+                ).limit(1)
+            )).scalar_one_or_none()
+            if already is not None:
+                return
+
+            # Même incrément que `_record_play` : un scrobble isolé (sans
+            # requête /stream, par exemple reprise après coupure réseau) reste
+            # une écoute. Le verrou et la fenêtre ci-dessus garantissent qu'un
+            # même titre n'est compté qu'une fois, quel que soit l'ordre
+            # d'arrivée du stream et du scrobble.
+            db.add(PlayHistory(user_id=user_id, song_id=song.id))
+            await db.execute(
+                update(Song)
+                .where(Song.id == song.id)
+                .values(
+                    play_count=Song.play_count + 1,
+                    last_played=datetime.utcnow()
                 )
+            )
             await db.commit()
 
     except Exception as e:

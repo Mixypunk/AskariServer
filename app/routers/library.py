@@ -140,8 +140,11 @@ async def get_songs_folder(
     user: User = Depends(get_current_user),
 ):
     """POST /folder — endpoint principal de l'app mobile"""
-    start = body.get("start", 0)
-    limit = body.get("limit", 500)
+    try:
+        start = max(0, int(body.get("start", 0) or 0))
+        limit = max(1, min(int(body.get("limit", 500) or 500), 1000))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Pagination invalide.")
     result = await db.execute(
         select(Song)
         .options(selectinload(Song.artist), selectinload(Song.album),
@@ -164,6 +167,8 @@ async def get_all_songs(
 ):
     # On cache les donnees statiques (sans is_favourite, car per-user)
     # puis on injecte les favoris de l'utilisateur courant
+    start = max(0, start)
+    limit = max(1, min(limit, 1000))
     cache_key = f"songs_base:{start}:{limit}"
     cached_songs = _cache_get(cache_key)
 
@@ -222,6 +227,8 @@ async def get_albums(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
+    start = max(0, start)
+    limit = max(1, min(limit, 500))
     cache_key = f"albums:{start}:{limit}:{sortby}:{reverse}"
     cached = _cache_get(cache_key)
     if cached:
@@ -293,6 +300,8 @@ async def get_artists(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
+    start = max(0, start)
+    limit = max(1, min(limit, 500))
     cache_key = f"artists:{start}:{limit}:{sortby}:{reverse}"
     cached = _cache_get(cache_key)
     if cached:
@@ -381,6 +390,7 @@ async def search_songs(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
+    limit = max(1, min(limit, 100))
     q_safe = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     query = f"%{q_safe}%"
     result = await db.execute(
@@ -394,7 +404,7 @@ async def search_songs(
             Artist.name.ilike(query),
             Album.title.ilike(query),
         ))
-        .limit(limit if limit > 0 else 1000)
+        .limit(limit)
     )
     songs = result.scalars().all()
     return {"tracks": [song_to_dict(s) for s in songs]}
@@ -407,6 +417,7 @@ async def search_top(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
+    limit = max(1, min(limit, 50))
     q_safe = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     query = f"%{q_safe}%"
     songs_r = await db.execute(

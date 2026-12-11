@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .database import init_db, get_db
 from .config import settings
 from .database import User
+from .background import spawn, cancel_all
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,8 +22,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-
-background_tasks = set()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -46,14 +45,11 @@ async def lifespan(app: FastAPI):
 
     if settings.AUTO_SCAN_ON_START:
         from .scanner import scanner
-        task = asyncio.create_task(scanner.scan_all())
-        background_tasks.add(task)
-        task.add_done_callback(background_tasks.discard)
+        spawn(scanner.scan_all(), name="scan-demarrage")
 
-    task2 = asyncio.create_task(_pregenerate_artist_avatars())
-    background_tasks.add(task2)
-    task2.add_done_callback(background_tasks.discard)
+    spawn(_pregenerate_artist_avatars(), name="avatars-artistes")
     yield
+    await cancel_all()
     logger.info("Askaria Server arret propre")
 
 

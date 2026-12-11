@@ -167,6 +167,24 @@ class PlayHistory(Base):
     played_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 
+class RateLimitHit(Base):
+    """Tentative horodatée pour le rate limiting partagé entre workers.
+
+    Les compteurs en mémoire ne sont pas partagés par les workers uvicorn ;
+    cette table (protégée par `pg_advisory_xact_lock`) rend la limite exacte
+    quel que soit le worker qui traite la requête.
+    """
+    __tablename__ = "rate_limit_hits"
+    id         = Column(Integer, primary_key=True, autoincrement=True)
+    bucket     = Column(String(120), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow,
+                        index=True)
+
+    __table_args__ = (
+        Index("ix_rate_limit_hits_bucket_created", "bucket", "created_at"),
+    )
+
+
 class LyricsCache(Base):
     __tablename__ = "lyrics_cache"
     id        = Column(Integer, primary_key=True, index=True)
@@ -191,6 +209,22 @@ class TvPairCode(Base):
     client_ip  = Column(String(45), nullable=True)        # IPv4 ou IPv6
     created_at = Column(DateTime, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=False)
+
+
+class PairCode(Base):
+    """Code de pairing QR (long, usage unique), partagé entre workers.
+
+    Le dictionnaire en mémoire utilisé auparavant n'était pas partagé par les
+    workers uvicorn : un QR généré par un worker ne pouvait pas être validé
+    par un autre, et le dictionnaire grossissait sans limite.
+    """
+    __tablename__ = "pair_codes"
+    id         = Column(Integer, primary_key=True, index=True)
+    code       = Column(String(64), unique=True, nullable=False, index=True)
+    user_id    = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
 
 
 class PasswordResetCode(Base):

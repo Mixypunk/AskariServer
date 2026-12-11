@@ -1,16 +1,20 @@
 import asyncio
 import os
+import re
 import logging
 import unicodedata
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
-from datetime import datetime
 
+from ..background import spawn
 from ..database import get_db, Song, PlayHistory, User, AsyncSessionLocal
+from ..rate_limit import advisory_lock
 from sqlalchemy.orm import selectinload
 from ..routers.auth import get_stream_user
 from ..config import settings
@@ -24,6 +28,25 @@ QUALITY_PRESETS = {
     "high":     {"codec": "libmp3lame", "bitrate": "320k", "ext": "mp3"},
     "lossless": None,
 }
+
+# Une même lecture ne doit être comptée qu'une fois : le player envoie
+# plusieurs requêtes `Range` (démarrage, reprise après seek, préchargement)
+# pour un seul titre. Fenêtre de déduplication par (utilisateur, titre).
+PLAY_DEDUPE_SECONDS = 60
+
+
+def _is_play_start(request: Request) -> bool:
+    """Vrai uniquement pour la requête qui démarre réellement la lecture.
+
+    Une requête `Range` qui commence au milieu du fichier correspond à un
+    déplacement (seek) ou au préchargement : elle ne doit pas incrémenter le
+    nombre d'écoutes.
+    """
+    range_header = request.headers.get("range")
+    if not range_header:
+        return True
+    match = re.match(r"\s*bytes\s*=\s*(\d+)\s*-", range_header)
+    return bool(match) and int(match.group(1)) == 0
 
 
 def _validate_filepath(filepath: str) -> None:
@@ -66,7 +89,8 @@ async def stream_song(
     if not os.path.exists(song.filepath):
         raise HTTPException(status_code=404, detail="Fichier audio introuvable")
 
-    asyncio.create_task(_record_play(song.id, user.id))
+    if _is_play_start(request):
+        spawn(_record_play(song.id, user.id), name="record-play")
     preset = QUALITY_PRESETS.get(quality, None)
     if preset is None or not settings.TRANSCODING_ENABLED:
         return await _stream_file(request, song.filepath)
@@ -90,7 +114,8 @@ async def stream_by_hash(
     if not os.path.exists(song.filepath):
         raise HTTPException(status_code=404, detail="Fichier audio introuvable")
 
-    asyncio.create_task(_record_play(song.id, user.id))
+    if _is_play_start(request):
+        spawn(_record_play(song.id, user.id), name="record-play")
 
     br = int(bitrate) if bitrate.isdigit() else 0
     if br == 0 or not settings.TRANSCODING_ENABLED:
@@ -215,22 +240,42 @@ async def _stream_transcoded(request: Request, song: Song, preset: dict) -> Stre
     )
 
 
-async def _record_play(song_id: int, user_id: int):
-    """Enregistre la lecture et declenche le scrobble Last.fm"""
+async def _record_play(song_id: int, user_id: int) -> bool:
+    """Enregistre la lecture (au plus une fois par fenêtre) et scrobble.
+
+    Retourne True si une nouvelle écoute a réellement été enregistrée.
+    """
     try:
         async with AsyncSessionLocal() as db:
+            # Sérialise les vérifications concurrentes (2 workers, plusieurs
+            # requêtes de démarrage) : impossible de compter deux fois.
+            await advisory_lock(db, f"play:{user_id}:{song_id}")
+            cutoff = datetime.utcnow() - timedelta(seconds=PLAY_DEDUPE_SECONDS)
+            already = (await db.execute(
+                select(PlayHistory.id).where(
+                    PlayHistory.song_id == song_id,
+                    PlayHistory.user_id == user_id,
+                    PlayHistory.played_at >= cutoff,
+                ).limit(1)
+            )).scalar_one_or_none()
+            if already is not None:
+                return False
+
             db.add(PlayHistory(song_id=song_id, user_id=user_id))
             await db.execute(
                 update(Song)
                 .where(Song.id == song_id)
-                .values(play_count=Song.play_count + 1, last_played=datetime.utcnow())
+                .values(play_count=Song.play_count + 1,
+                        last_played=datetime.utcnow())
             )
             await db.commit()
-        # Scrobble Last.fm apres enregistrement
+        # Scrobble Last.fm uniquement pour une écoute réellement enregistrée
         if settings.lastfm_enabled:
-            asyncio.create_task(_scrobble(song_id))
+            spawn(_scrobble(song_id), name="scrobble-lastfm")
+        return True
     except Exception as e:
         logger.debug(f"Erreur historique: {e}")
+        return False
 
 
 async def _scrobble(song_id: int):

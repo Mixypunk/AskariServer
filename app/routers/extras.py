@@ -11,13 +11,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, desc, delete
 from sqlalchemy.orm import selectinload, Load
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel, field_validator
 from typing import Optional
 import bcrypt
 
 from ..database import (get_db, Song, Album, SongArtist, LyricsCache, PlayHistory,
                          User, Favourite, Artist, AsyncSessionLocal, Playlist, PlaylistEntry)
+from ..background import spawn
 from ..routers.auth import get_current_user, require_admin, create_token
 from ..config import settings
 from ..scanner import make_hash, make_artist_hash
@@ -181,7 +182,7 @@ async def get_lyrics(
     # 1. Fichier .lrc ou tags embarques (priorite absolue)
     # Essai avec le filepath de la requete ET celui en DB
     # run_in_executor car mutagen est synchrone (I/O disque)
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     for fp in set(filter(None, [body.filepath, song.filepath])):
         raw = await loop.run_in_executor(None, get_lyrics_from_filepath, fp)
         if raw:
@@ -261,6 +262,8 @@ async def top_tracks(
     from datetime import timedelta
     from .library import song_to_dict
 
+    limit = max(1, min(limit, 100))
+
     # Filtre période
     cutoff = None
     if period == "week":
@@ -301,6 +304,8 @@ async def top_artists(
     """Top artistes les plus écoutés par l'utilisateur."""
     from datetime import timedelta
 
+    limit = max(1, min(limit, 100))
+
     cutoff = None
     if period == "week":
         cutoff = datetime.utcnow() - timedelta(days=7)
@@ -331,6 +336,7 @@ async def play_history(
     user: User = Depends(get_current_user),
 ):
     """Historique des dernières lectures avec infos complètes."""
+    limit = max(1, min(limit, 200))
     result = await db.execute(
         select(PlayHistory, Song)
         .join(Song, Song.id == PlayHistory.song_id)
@@ -388,6 +394,7 @@ async def top_genres(
     user: User = Depends(get_current_user),
 ):
     """Top genres les plus écoutés par l'utilisateur."""
+    limit = max(1, min(limit, 100))
     result = await db.execute(
         select(Song.genre, func.count(PlayHistory.id).label("plays"))
         .join(PlayHistory, PlayHistory.song_id == Song.id)
@@ -409,6 +416,7 @@ async def daily_stats(
 ):
     """Nombre d'écoutes par jour sur les N derniers jours."""
     from datetime import timedelta, date
+    days = max(1, min(days, 366))
     cutoff = datetime.utcnow() - timedelta(days=days)
     result = await db.execute(
         select(
@@ -436,7 +444,7 @@ scan_router = APIRouter()
 @scan_router.post("/scan/start")
 async def start_scan(incremental: bool = False, _: User = Depends(require_admin)):
     from ..scanner import scanner
-    asyncio.create_task(scanner.scan_all(incremental=incremental))
+    spawn(scanner.scan_all(incremental=incremental), name="scan-manuel")
     return {"ok": True, "mode": "incremental" if incremental else "complet"}
 
 @scan_router.get("/scan/status")
@@ -447,7 +455,7 @@ async def scan_status(_: User = Depends(get_current_user)):
 @scan_router.post("/scan/lyrics")
 async def fetch_missing_lyrics(_: User = Depends(require_admin)):
     """Force le telechargement des paroles manquantes pour toute la bibliotheque"""
-    asyncio.create_task(_fetch_all_lyrics())
+    spawn(_fetch_all_lyrics(), name="paroles-manquantes")
     return {"ok": True, "message": "Paroles en cours de telechargement..."}
 
 @scan_router.delete("/scan/lyrics/cache")
@@ -503,7 +511,7 @@ async def _fetch_all_lyrics():
                     continue
 
                 # 1. .lrc ou tags embarques (run_in_executor : mutagen est sync)
-                loop = asyncio.get_event_loop()
+                loop = asyncio.get_running_loop()
                 raw = await loop.run_in_executor(None, get_lyrics_from_filepath, song.filepath or "")
                 if raw:
                     parsed = parse_lrc(raw)
@@ -569,7 +577,7 @@ async def list_users(db: AsyncSession = Depends(get_db),
         {"id": u.id, "username": u.username, "role": u.role,
          "is_active": u.is_active,
          "can_download": u.can_download,
-         "last_seen": u.last_seen.isoformat() if u.last_seen else None}
+         "last_seen": _iso_utc(u.last_seen)}
         for u in result.scalars().all()
     ]}
 
@@ -698,6 +706,15 @@ class PasswordChange(BaseModel):
     new_password:     str
 
 
+def _iso_utc(value):
+    """Sérialise une date naïve (stockée en UTC) avec un suffixe Z."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.isoformat() + "Z"
+    return value.isoformat()
+
+
 def _user_to_dict(u) -> dict:
     return {
         "id":         u.id,
@@ -707,9 +724,10 @@ def _user_to_dict(u) -> dict:
         "email":      u.email,
         "birth_date": u.birth_date,
         "bio":        u.bio,
-        "avatar":     u.avatar,
-        "created_at": u.created_at.isoformat() if u.created_at else None,
-        "last_seen":  u.last_seen.isoformat()  if u.last_seen  else None,
+        # URL relative : ne jamais exposer le chemin absolu du serveur.
+        "avatar":     f"/users/me/avatar/{u.id}" if u.avatar else None,
+        "created_at": _iso_utc(u.created_at),
+        "last_seen":  _iso_utc(u.last_seen),
     }
 
 
@@ -788,36 +806,52 @@ async def upload_avatar(
     if len(body) > 5 * 1024 * 1024:
         raise HTTPException(400, "Image trop grande (max 5MB)")
 
+    def process_img():
+        from PIL import Image, UnidentifiedImageError
+        import io
+
+        # Ne jamais décoder une image « bombe » : 5 Mo de PNG peuvent décrire
+        # des milliards de pixels et faire exploser la mémoire du serveur.
+        try:
+            img = Image.open(io.BytesIO(body))
+        except (UnidentifiedImageError, Image.DecompressionBombError):
+            raise ValueError("Format d'image non reconnu ou image trop grande.")
+        if img.format not in ("JPEG", "PNG", "WEBP"):
+            raise ValueError("Formats acceptés : JPEG, PNG, WEBP.")
+        w, h = img.size
+        if w < 16 or h < 16 or w * h > 24_000_000:
+            raise ValueError("Dimensions d'image invalides (max 24 mégapixels).")
+
+        img = img.convert("RGB")
+        # Recadrer en carré centré
+        size = min(w, h)
+        left = (w - size) // 2
+        top  = (h - size) // 2
+        img = img.crop((left, top, left + size, top + size))
+        img.thumbnail((300, 300))
+
+        # Sauvegarder
+        avatar_path = os.path.join(settings.CACHE_DIR, f"avatar_{user.id}.webp")
+        img.save(avatar_path, "WEBP", quality=88)
+        return avatar_path
+
     try:
-        def process_img():
-            from PIL import Image
-            import io
-            img = Image.open(io.BytesIO(body)).convert("RGB")
-            # Recadrer en carré centré
-            w, h = img.size
-            size = min(w, h)
-            left = (w - size) // 2
-            top  = (h - size) // 2
-            img = img.crop((left, top, left + size, top + size))
-            img.thumbnail((300, 300))
-
-            # Sauvegarder
-            avatar_path = os.path.join(settings.CACHE_DIR, f"avatar_{user.id}.webp")
-            img.save(avatar_path, "WEBP", quality=88)
-            return avatar_path
-            
         avatar_path = await asyncio.to_thread(process_img)
-
-        # Supprimer l'ancien si différent
-        if user.avatar and user.avatar != avatar_path:
-            try: os.remove(user.avatar)
-            except: pass
-
-        user.avatar = avatar_path
-        await db.commit()
-        return {"ok": True, "avatar": f"/users/me/avatar/{user.id}"}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(500, f"Erreur traitement image : {e}")
+
+    # Supprimer l'ancien si différent
+    if user.avatar and user.avatar != avatar_path:
+        try:
+            os.remove(user.avatar)
+        except OSError:
+            pass
+
+    user.avatar = avatar_path
+    await db.commit()
+    return {"ok": True, "avatar": f"/users/me/avatar/{user.id}"}
 
 
 @users_router.get("/users/me/avatar/{user_id}")
@@ -932,10 +966,10 @@ async def scrobble_track(song: Song):
             return
         artist = song.artist.name if song.artist else ""
         album  = song.album.title  if song.album  else ""
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, lambda: network.scrobble(
             artist=artist, title=song.title, album=album,
-            timestamp=int(datetime.utcnow().timestamp()),
+            timestamp=int(datetime.now(timezone.utc).timestamp()),
         ))
         logger.debug(f"Scrobble OK: {artist} - {song.title}")
     except Exception as e:

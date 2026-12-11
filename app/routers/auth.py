@@ -3,27 +3,28 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update, or_
 from pydantic import BaseModel
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 import bcrypt
 import jwt
 import secrets
-import time
 import hashlib
 import hmac
-from collections import defaultdict
 
 from ..database import get_db, User, PasswordResetCode
 from ..config import settings
 from ..mailer import send_recovery_email
+from ..rate_limit import enforce_rate_limit, reset_rate_limit
 
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
 
 
-# ── Rate limiting & Client IP (Compatible Reverse Proxy) ─────────────────────────
-# { ip: [(timestamp, ...), ...] }
-_login_attempts: dict = defaultdict(list)
+# ── Rate limiting & Client IP (Compatible Reverse Proxy) ─────────────────────
+# `last_seen` est informatif : une écriture par minute suffit largement (le
+# player envoie plusieurs requêtes `Range` pour un seul titre).
+_LAST_SEEN_INTERVAL = 60
+
 
 def _get_client_ip(request: Request) -> str:
     """Extrait la véritable IP client en tenant compte des reverse proxies si activé."""
@@ -36,19 +37,19 @@ def _get_client_ip(request: Request) -> str:
             return real_ip.strip()
     return request.client.host if request.client else "unknown"
 
-def _check_rate_limit(ip: str) -> None:
-    now = time.time()
-    window = settings.LOGIN_RATE_WINDOW
-    max_attempts = settings.LOGIN_RATE_LIMIT
-    # Nettoyer les tentatives hors fenetre
-    _login_attempts[ip] = [t for t in _login_attempts[ip] if now - t < window]
-    if len(_login_attempts[ip]) >= max_attempts:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Trop de tentatives. Reessayez dans {window}s.",
-            headers={"Retry-After": str(window)},
-        )
-    _login_attempts[ip].append(now)
+
+async def _check_rate_limit(db: AsyncSession, ip: str) -> None:
+    """Limite les tentatives de connexion, tous workers uvicorn confondus."""
+    await enforce_rate_limit(
+        db,
+        f"login:{ip}",
+        settings.LOGIN_RATE_LIMIT,
+        settings.LOGIN_RATE_WINDOW,
+        detail=(
+            "Trop de tentatives. Reessayez dans "
+            f"{settings.LOGIN_RATE_WINDOW}s."
+        ),
+    )
 
 
 # ── Schemas ────────────────────────────────────────────────────────────────────
@@ -128,8 +129,15 @@ async def _resolve_user(
             detail="Session expirée. Veuillez vous reconnecter.",
         )
 
-    user.last_seen = datetime.utcnow()
-    await db.commit()
+    # `last_seen` est informatif : inutile d'écrire en base à chaque requête
+    # (le player envoie plusieurs requêtes `Range` par titre).
+    now = datetime.utcnow()
+    last_seen = user.last_seen
+    if last_seen is not None and last_seen.tzinfo is not None:
+        last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
+    if last_seen is None or (now - last_seen).total_seconds() >= _LAST_SEEN_INTERVAL:
+        user.last_seen = now
+        await db.commit()
     return user
 
 
@@ -168,7 +176,7 @@ async def require_admin(user: User = Depends(get_current_user)) -> User:
 async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     # Rate limiting par IP (compatible Reverse Proxy)
     client_ip = _get_client_ip(request)
-    _check_rate_limit(client_ip)
+    await _check_rate_limit(db, client_ip)
 
     identifier = req.username.strip()
 
@@ -195,7 +203,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         raise HTTPException(status_code=403, detail="Compte desactive")
 
     # Login reussi : reinitialiser le compteur
-    _login_attempts.pop(client_ip, None)
+    await reset_rate_limit(db, f"login:{client_ip}")
 
     return TokenResponse(
         accesstoken=create_token(user.id, "access", user.token_version),
@@ -287,22 +295,17 @@ _RECOVER_GENERIC_MESSAGE = (
     "d'utilisateur et un code de réinitialisation vient d'être envoyé."
 )
 
-_recover_ip_attempts: dict = defaultdict(list)
-
-
-def _check_recover_ip_rate(ip: str) -> None:
-    now = time.time()
-    window = settings.RECOVERY_IP_RATE_WINDOW
-    _recover_ip_attempts[ip] = [
-        t for t in _recover_ip_attempts[ip] if now - t < window
-    ]
-    if len(_recover_ip_attempts[ip]) >= settings.RECOVERY_IP_RATE_LIMIT:
-        raise HTTPException(
-            status_code=429,
-            detail="Trop de demandes. Réessayez dans quelques minutes.",
-            headers={"Retry-After": str(window)},
-        )
-    _recover_ip_attempts[ip].append(now)
+async def _check_recover_ip_rate(
+    db: AsyncSession, ip: str, bucket: str = "recover",
+) -> None:
+    """Limite les demandes de récupération par IP (partagé entre workers)."""
+    await enforce_rate_limit(
+        db,
+        f"{bucket}:{ip}",
+        settings.RECOVERY_IP_RATE_LIMIT,
+        settings.RECOVERY_IP_RATE_WINDOW,
+        detail="Trop de demandes. Réessayez dans quelques minutes.",
+    )
 
 
 def _hash_recovery_code(user_id: int, code: str) -> str:
@@ -364,7 +367,7 @@ async def recover_account(
     if not _valid_email(email):
         raise HTTPException(status_code=400, detail="Adresse email invalide.")
 
-    _check_recover_ip_rate(_get_client_ip(request))
+    await _check_recover_ip_rate(db, _get_client_ip(request), "recover")
 
     user = (await db.execute(
         select(User).where(func.lower(User.email) == email)
@@ -433,7 +436,7 @@ async def reset_password_with_code(
     db: AsyncSession = Depends(get_db),
 ):
     """Vérifie le code reçu par email et définit le nouveau mot de passe."""
-    _check_recover_ip_rate(_get_client_ip(request))
+    await _check_recover_ip_rate(db, _get_client_ip(request), "reset")
 
     email = _normalize_email(req.email)
     code = (req.code or "").strip().replace(" ", "")
@@ -603,24 +606,34 @@ async def setup(req: SetupRequest, db: AsyncSession = Depends(get_db)):
 
 
 # ── QR Code pairing ────────────────────────────────────────────────────────────
-_pair_codes: dict = {}
+# Le code est stocké en base (comme les codes TV) : un dictionnaire en mémoire
+# n'est ni partagé entre workers uvicorn ni borné dans le temps.
 
 @router.get("/pair/code")
 async def generate_pair_code(
     request: Request,
     user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    code = secrets.token_urlsafe(16)
-    import datetime as dt
-    _pair_codes[code] = {
-        "user_id": user.id,
-        "expires": dt.datetime.utcnow() + dt.timedelta(minutes=5),
-    }
-    # Nettoyer les codes expires
-    now = dt.datetime.utcnow()
-    expired = [k for k, v in _pair_codes.items() if v["expires"] < now]
-    for k in expired:
-        del _pair_codes[k]
+    from ..database import PairCode
+
+    now = datetime.utcnow()
+    # Purger les codes expirés (toutes sessions confondues).
+    expired = await db.execute(select(PairCode).where(PairCode.expires_at < now))
+    for old in expired.scalars().all():
+        await db.delete(old)
+
+    for _ in range(5):
+        code = secrets.token_urlsafe(16)
+        exists = await db.execute(select(PairCode.id).where(PairCode.code == code))
+        if exists.scalar_one_or_none() is None:
+            break
+    else:
+        raise HTTPException(status_code=503, detail="Impossible de générer un code.")
+
+    db.add(PairCode(code=code, user_id=user.id,
+                    expires_at=now + timedelta(minutes=5)))
+    await db.commit()
 
     if settings.ALLOWED_ORIGINS.strip() and "*" not in settings.ALLOWED_ORIGINS:
         server_url = settings.ALLOWED_ORIGINS.split(",")[0].strip().rstrip("/")
@@ -659,17 +672,24 @@ async def get_stream_token(user: User = Depends(get_current_user)):
 
 @router.get("/pair")
 async def pair_with_code(code: str, db: AsyncSession = Depends(get_db)):
-    import datetime as dt
-    entry = _pair_codes.get(code)
-    if not entry:
+    from ..database import PairCode
+
+    now = datetime.utcnow()
+    result = await db.execute(select(PairCode).where(PairCode.code == code))
+    entry = result.scalar_one_or_none()
+    if entry is None:
         raise HTTPException(status_code=400, detail="Code invalide")
-    if dt.datetime.utcnow() > entry["expires"]:
-        del _pair_codes[code]
+    if now > entry.expires_at:
+        await db.delete(entry)
+        await db.commit()
         raise HTTPException(status_code=400, detail="Code expire")
-    user = await db.get(User, entry["user_id"])
+    user = await db.get(User, entry.user_id)
     if not user or not user.is_active:
+        await db.delete(entry)
+        await db.commit()
         raise HTTPException(status_code=400, detail="Utilisateur introuvable")
-    del _pair_codes[code]
+    await db.delete(entry)   # usage unique
+    await db.commit()
     return {
         "accesstoken":  create_token(user.id, "access", user.token_version),
         "refreshtoken": create_token(user.id, "refresh", user.token_version),
@@ -691,22 +711,17 @@ async def pair_with_code(code: str, db: AsyncSession = Depends(get_db)):
 # Sécurité :
 #   • Code généré via secrets (CSPRNG), usage unique
 #   • Expire après 5 minutes (nettoyage automatique à chaque POST)
-#   • Rate-limiting 5 codes/min/IP (en mémoire, par worker — suffisant)
+#   • Rate-limiting 5 codes/min/IP, partagé entre workers (table rate_limit_hits)
 
-_tv_code_rate: dict = defaultdict(list)   # ip → [timestamps]
-
-
-def _check_tv_rate(ip: str) -> None:
-    """5 générations de code max par minute et par IP."""
-    now = time.time()
-    _tv_code_rate[ip] = [t for t in _tv_code_rate[ip] if now - t < 60]
-    if len(_tv_code_rate[ip]) >= 5:
-        raise HTTPException(
-            status_code=429,
-            detail="Trop de demandes de code. Attendez 60s.",
-            headers={"Retry-After": "60"},
-        )
-    _tv_code_rate[ip].append(now)
+async def _check_tv_rate(db: AsyncSession, ip: str) -> None:
+    """5 générations de code max par minute et par IP (tous workers)."""
+    await enforce_rate_limit(
+        db,
+        f"tv-code:{ip}",
+        5,
+        60,
+        detail="Trop de demandes de code. Attendez 60s.",
+    )
 
 
 class TvConfirmRequest(BaseModel):
@@ -725,7 +740,7 @@ async def create_tv_pair_code(
     from ..database import TvPairCode
 
     client_ip = _get_client_ip(request)
-    _check_tv_rate(client_ip)
+    await _check_tv_rate(db, client_ip)
 
     now = datetime.utcnow()
 

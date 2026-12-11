@@ -95,6 +95,11 @@ async def download_deezer_track(
     if not settings.DEEZER_ARL:
         raise HTTPException(status_code=500, detail="DEEZER_ARL non configuré sur le serveur.")
 
+    # L'identifiant est inséré dans une URL Deezer : uniquement des chiffres.
+    track_id = track_id.strip()
+    if not track_id.isdigit() or len(track_id) > 20:
+        raise HTTPException(status_code=400, detail="Identifiant Deezer invalide.")
+
     # Vérification des droits : seuls les admins et les users avec can_download=True peuvent télécharger
     if not getattr(user, "can_download", False) and getattr(user, "role", "") != "admin":
         raise HTTPException(status_code=403, detail="Vous n'avez pas l'autorisation de télécharger via Deezer.")
@@ -117,7 +122,13 @@ async def download_deezer_track(
             settings.DEEMIX_FORMAT
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        # Le message de deemix peut contenir l'URL interne / le jeton ARL :
+        # on journalise le détail mais on ne le renvoie jamais au client.
+        logger.error(f"Téléchargement Deezer {track_id} échoué: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="Le téléchargement Deezer a échoué. Consultez les logs du serveur.",
+        )
     
     # 3. Lancer un scan incrémental pour ajouter le fichier à la BDD
     from ..scanner import scanner
@@ -152,10 +163,12 @@ async def search_deezer(
     Search tracks on Deezer.
     Matches the user's query against track titles, artists, and albums.
     """
+    q = (q or "").strip()
     if not q:
         return {"data": []}
-        
-    url = f"https://api.deezer.com/search?q={q}&limit={limit}"
+    if len(q) > 200:
+        raise HTTPException(status_code=400, detail="Recherche trop longue.")
+    limit = max(1, min(limit, 100))
     
     # 1. Fetch local songs that match the query
     from sqlalchemy import select, or_
@@ -183,9 +196,12 @@ async def search_deezer(
                 return True
         return False
     
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=10) as client:
         try:
-            response = await client.get(url)
+            response = await client.get(
+                "https://api.deezer.com/search",
+                params={"q": q, "limit": limit},
+            )
             response.raise_for_status()
             data = response.json()
             
