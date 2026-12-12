@@ -312,7 +312,15 @@ verrouillé par **deux facteurs vérifiés côté serveur** :
    seul le code est demandé. Le secret TOTP est dérivé de `SECRET_KEY` et d'une
    graine aléatoire : il n'est pas stocké en clair en base.
 
-Générer la combinaison et son hash (la combinaison s'affiche **une seule fois**) :
+Choisir sa propre combinaison (recommandé). Dans la CLI, tape-la sous forme
+**texte**, par exemple `Ctrl+Alt+1476` ; dans le panneau web, tu appuieras
+physiquement sur ces touches (voir plus bas) :
+
+```bash
+docker compose exec askariserver python -m app.cli hash-unlock
+```
+
+Pour générer à la place une combinaison aléatoire longue :
 
 ```bash
 docker compose exec askariserver python -m app.cli hash-unlock --generate
@@ -321,12 +329,12 @@ docker compose exec askariserver python -m app.cli hash-unlock --generate
 Copier la ligne `ADMIN_UNLOCK_HASH='...'` dans `.env` (ou les variables
 d'environnement du conteneur), **en conservant les guillemets simples** : les
 `$` du hash ne doivent pas être interprétés par Docker Compose. Puis
-redémarrer. Pour choisir soi-même la
-combinaison (saisie masquée) :
+redémarrer.
 
-```bash
-docker compose exec askariserver python -m app.cli hash-unlock
-```
+Au déverrouillage, une zone « Combinaison » attend le raccourci : maintiens
+**Ctrl+Alt** enfoncés puis tape ta suite (ex. `1 4 7 6`). La combinaison est
+normalisée côté serveur (`Ctrl + Alt + 1476` = `ctrl+alt+1476`). Retour
+arrière pour corriger, Échap pour effacer.
 
 En cas de perte de l'application d'authentification, réinitialiser la MFA d'un
 admin (toutes ses sessions sont révoquées) :

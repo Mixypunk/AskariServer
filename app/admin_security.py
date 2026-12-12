@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import struct
 import time
@@ -39,9 +40,33 @@ _PBKDF2_SALT_BYTES = 16
 _MIN_UNLOCK_LENGTH = 12
 
 
+_MODIFIER_ALIASES = {
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "option": "alt",
+    "shift": "shift",
+    "meta": "meta",
+    "win": "meta",
+    "cmd": "meta",
+    "super": "meta",
+}
+
+
 def normalize_unlock_code(code: str) -> str:
-    """Normalise sans altérer le secret (espaces internes conservés)."""
-    return unicodedata.normalize("NFC", code or "").strip()
+    """Normalise une combinaison clavier (ou un mot de passe).
+
+    Insensible à la casse et aux espaces, avec des alias de modificateurs
+    (``Control`` → ``ctrl``, ``Win``/``Cmd`` → ``meta``). Ainsi
+    ``Ctrl + Alt + 1476``, ``ctrl+alt+1476`` et la capture du navigateur
+    produisent exactement la même empreinte.
+    """
+    text = unicodedata.normalize("NFC", code or "").strip().lower()
+    text = re.sub(r"\s+", "", text)
+    if not text:
+        return ""
+    parts = [part for part in text.split("+") if part]
+    return "+".join(_MODIFIER_ALIASES.get(part, part) for part in parts)
 
 
 def hash_unlock_code(code: str) -> str:

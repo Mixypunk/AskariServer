@@ -149,6 +149,8 @@ def main() -> None:
             _print_unlock_hash(code, generated=True)
             sys.exit(0)
 
+        print("Combinaison : tape-la sous forme texte, par exemple Ctrl+Alt+1476.")
+        print("Dans le panneau, tu appuieras sur les mêmes touches.")
         code = getpass.getpass("Combinaison secrète : ")
         confirm = getpass.getpass("Confirmer la combinaison : ")
         if code != confirm:

@@ -326,6 +326,14 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
   padding:8px 10px;margin-bottom:8px;word-break:break-all;color:var(--t1);}
 .amfa-hint{font-size:12px;color:var(--t2);line-height:1.5;margin-bottom:8px;}
 .amfa-hint a{color:var(--ac);word-break:break-all;}
+.combo-capture{background:var(--bg3);border:1.5px solid var(--bd);border-radius:8px;
+  padding:11px 12px;min-height:44px;display:flex;align-items:center;cursor:text;
+  font-family:monospace;font-size:13.5px;letter-spacing:.06em;color:var(--t2);
+  transition:border-color .2s,color .2s;outline:none;user-select:none;margin-bottom:9px;}
+.combo-capture:focus{border-color:var(--bd2);color:var(--t1);}
+.combo-capture.captured{color:var(--t1);}
+.combo-capture.needs-mod{border-color:#f87171;}
+.combo-hint{font-size:11px;color:var(--t2);line-height:1.5;margin-bottom:9px;}
 .au{display:flex;align-items:center;justify-content:space-between;
   background:var(--bg2);border-radius:9px;padding:12px 14px;
   border:1px solid var(--bd);margin-bottom:8px;}
@@ -656,9 +664,16 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
     <div class="mtit">Accès administrateur</div>
 
     <div id="ag-secret-step">
-      <p class="amfa-hint">Saisissez la combinaison secrète pour déverrouiller le panneau.</p>
-      <input type="password" class="minp" id="ag-code" placeholder="Combinaison secrète"
-             autocomplete="off">
+      <p class="amfa-hint">Appuie sur ta combinaison de touches pour déverrouiller le panneau.</p>
+      <div id="ag-capture" class="combo-capture" tabindex="0" role="button"
+           aria-label="Cliquez puis appuyez sur votre combinaison">
+        <span id="ag-combo-display">Cliquez ici puis appuyez sur Ctrl+Alt+…</span>
+      </div>
+      <input type="hidden" id="ag-code" value="">
+      <p class="combo-hint">
+        Maintiens <b>Ctrl</b> + <b>Alt</b> enfoncés puis tape ta suite
+        (ex. <b>1476</b>). Retour arrière pour corriger, Échap pour effacer.
+      </p>
       <div class="aerr" id="ag-error"></div>
       <div class="macts">
         <button class="mbtn s" onclick="closeAdminGate()">Annuler</button>
@@ -839,6 +854,103 @@ function showPage(name, push = true) {
 }
 function back() { hist.pop(); go(hist[hist.length - 1] || 'home', false); }
 
+// ── CAPTURE D'UNE COMBINAISON DE TOUCHES (ex. Ctrl+Alt+1476) ───────
+// La valeur envoyée au serveur est normalisée : « ctrl+alt+1476 ».
+function initComboCapture(boxId, displayId, hiddenId, onEnter) {
+  const box = document.getElementById(boxId);
+  const display = document.getElementById(displayId);
+  const hidden = document.getElementById(hiddenId);
+  if (!box || !display || !hidden) return null;
+
+  const PLACEHOLDER = 'Cliquez ici puis appuyez sur Ctrl+Alt+…';
+  let combo = '';
+  let mods = null;            // modificateurs figés au premier caractère
+
+  function render() {
+    if (!combo) {
+      display.textContent = PLACEHOLDER;
+      box.classList.remove('captured');
+      hidden.value = '';
+      return;
+    }
+    const label = mods
+      ? mods.map(m => m[0].toUpperCase() + m.slice(1)).join('+') + '+'
+      : '';
+    display.textContent = label + combo;
+    box.classList.add('captured');
+    hidden.value = (mods ? mods.join('+') + '+' : '') + combo;
+  }
+
+  function reset() {
+    combo = '';
+    mods = null;
+    box.classList.remove('needs-mod');
+    render();
+  }
+
+  function charOf(e) {
+    if (/^[0-9a-z]$/i.test(e.key || '')) return e.key.toLowerCase();
+    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code || '');
+    if (digit) return digit[1];
+    const letter = /^Key([A-Z])$/.exec(e.code || '');
+    if (letter) return letter[1].toLowerCase();
+    return '';
+  }
+
+  box.addEventListener('keydown', e => {
+    e.stopPropagation();
+    // Les modificateurs seuls ne comptent pas comme des touches.
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      combo = combo.slice(0, -1);
+      if (!combo) mods = null;
+      render();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      reset();
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (typeof onEnter === 'function') onEnter();
+      return;
+    }
+    const ch = charOf(e);
+    if (!ch) return;
+    // Il faut maintenir Ctrl+Alt (comme Ctrl+Alt+1476).
+    if (!(e.ctrlKey && e.altKey)) {
+      e.preventDefault();
+      box.classList.add('needs-mod');
+      setTimeout(() => box.classList.remove('needs-mod'), 600);
+      return;
+    }
+    e.preventDefault();
+    if (!mods) {
+      mods = ['ctrl', 'alt'];
+      if (e.shiftKey) mods.push('shift');
+      if (e.metaKey) mods.push('meta');
+    }
+    combo += ch;
+    box.classList.remove('needs-mod');
+    render();
+  });
+
+  box.addEventListener('click', () => box.focus());
+  render();
+
+  return { reset: reset, value: () => hidden.value };
+}
+
+const agCapture = initComboCapture(
+  'ag-capture', 'ag-combo-display', 'ag-code', submitAdminSecret
+);
+
 // ── ADMIN GATE (combinaison + MFA) ─────────────────────────────────
 async function openAdminPanel(push) {
   if (adminUnlocked) { showPage('admin', push); return; }
@@ -856,7 +968,7 @@ async function openAdminPanel(push) {
   agPending = () => showPage('admin', push);
   showAdminGateStep('secret');
   document.getElementById('admingate').classList.add('on');
-  setTimeout(() => document.getElementById('ag-code')?.focus(), 80);
+  setTimeout(() => document.getElementById('ag-capture')?.focus(), 80);
 }
 
 function showAdminGateStep(step) {
@@ -886,9 +998,8 @@ function resetAdminGate() {
   agSetupSecret = '';
   adminConsole = '';
   sessionStorage.removeItem('askari_admin_console');
-  const c = document.getElementById('ag-code');
+  agCapture?.reset();
   const m = document.getElementById('ag-mfa-code');
-  if (c) c.value = '';
   if (m) m.value = '';
   setAgError('ag-error', '');
   setAgError('ag-mfa-error', '');
@@ -896,7 +1007,7 @@ function resetAdminGate() {
 
 async function submitAdminSecret() {
   const code = document.getElementById('ag-code').value;
-  if (!code) { setAgError('ag-error', 'Saisissez la combinaison.'); return; }
+  if (!code) { setAgError('ag-error', 'Appuie sur ta combinaison.'); return; }
   setAgError('ag-error', '');
 
   const r = await fetch('/auth/admin/unlock', {
@@ -912,6 +1023,8 @@ async function submitAdminSecret() {
       ? (data?.detail || 'Réessayez plus tard.')
       : 'Combinaison invalide.';
     setAgError('ag-error', msg);
+    agCapture?.reset();
+    document.getElementById('ag-capture')?.focus();
     return;
   }
 
@@ -937,8 +1050,9 @@ function backToAdminSecret() {
   adminChallenge = '';
   agSetupSecret = '';
   document.getElementById('ag-mfa-code').value = '';
+  agCapture?.reset();
   showAdminGateStep('secret');
-  setTimeout(() => document.getElementById('ag-code')?.focus(), 80);
+  setTimeout(() => document.getElementById('ag-capture')?.focus(), 80);
 }
 
 async function submitAdminMfa() {
@@ -1702,7 +1816,6 @@ function updVol() {
 }
 document.getElementById('lp').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 document.getElementById('lu').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
-document.getElementById('ag-code').addEventListener('keydown', e => { if (e.key === 'Enter') submitAdminSecret(); });
 document.getElementById('ag-mfa-code').addEventListener('keydown', e => { if (e.key === 'Enter') submitAdminMfa(); });
 
 
