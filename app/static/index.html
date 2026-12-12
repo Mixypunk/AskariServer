@@ -324,6 +324,10 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
 .amfa-secret{font-family:monospace;font-size:12px;letter-spacing:.04em;
   background:var(--bg3);border:1px solid var(--bd);border-radius:7px;
   padding:8px 10px;margin-bottom:8px;word-break:break-all;color:var(--t1);}
+.amfa-qr{display:flex;justify-content:center;margin-bottom:8px;}
+.amfa-qr:empty{display:none;}
+.amfa-qr img,.amfa-qr canvas{background:#fff;padding:8px;border-radius:8px;
+  width:150px;height:150px;image-rendering:pixelated;}
 .amfa-hint{font-size:12px;color:var(--t2);line-height:1.5;margin-bottom:8px;}
 .amfa-hint a{color:var(--ac);word-break:break-all;}
 .combo-capture{background:var(--bg3);border:1.5px solid var(--bd);border-radius:8px;
@@ -684,10 +688,11 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
     <div id="ag-mfa-step" style="display:none">
       <div id="ag-mfa-setup" style="display:none">
         <p class="amfa-hint">
-          Ajoutez ce compte dans votre application d'authentification
-          (Google Authenticator, Aegis…), puis saisissez le code affiché pour
-          activer la MFA.
+          Scannez ce QR code avec votre application d'authentification
+          (Google Authenticator, Aegis…), ou saisissez le secret ci-dessous,
+          puis entrez le code affiché pour activer la MFA.
         </p>
+        <div class="amfa-qr" id="ag-mfa-qr"></div>
         <div class="amfa-secret" id="ag-mfa-secret">—</div>
         <p class="amfa-hint">Lien d'ajout direct :<br>
           <a id="ag-mfa-uri" href="#" target="_blank" rel="noopener">—</a>
@@ -999,10 +1004,37 @@ function resetAdminGate() {
   adminConsole = '';
   sessionStorage.removeItem('askari_admin_console');
   agCapture?.reset();
+  renderMfaQr('ag-mfa-qr', '');
   const m = document.getElementById('ag-mfa-code');
   if (m) m.value = '';
   setAgError('ag-error', '');
   setAgError('ag-mfa-error', '');
+}
+
+// Regroupe le secret par blocs de 4 pour la lecture.
+function formatMfaSecret(secret) {
+  if (!secret) return '—';
+  return secret.replace(/(.{4})/g, '$1 ').trim();
+}
+
+// Affiche le QR code de l'URL otpauth:// (saisie manuelle facultative).
+function renderMfaQr(containerId, url) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.innerHTML = '';
+  if (!url || typeof QRCode === 'undefined') return;
+  try {
+    new QRCode(box, {
+      text: url,
+      width: 150,
+      height: 150,
+      colorDark: '#000000',
+      colorLight: '#ffffff',
+      correctLevel: QRCode.CorrectLevel.M
+    });
+  } catch (err) {
+    console.warn('QR code MFA indisponible', err);
+  }
 }
 
 async function submitAdminSecret() {
@@ -1034,12 +1066,14 @@ async function submitAdminSecret() {
   const setup = document.getElementById('ag-mfa-setup');
   if (data.mfa_setup_required) {
     setup.style.display = '';
-    document.getElementById('ag-mfa-secret').textContent = agSetupSecret;
+    document.getElementById('ag-mfa-secret').textContent = formatMfaSecret(agSetupSecret);
     const a = document.getElementById('ag-mfa-uri');
     a.href = data.otpauth_url || '#';
     a.textContent = data.otpauth_url || '—';
+    renderMfaQr('ag-mfa-qr', data.otpauth_url);
   } else {
     setup.style.display = 'none';
+    renderMfaQr('ag-mfa-qr', '');
   }
 
   showAdminGateStep('mfa');

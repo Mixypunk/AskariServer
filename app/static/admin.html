@@ -48,6 +48,14 @@
     border-radius: 8px; padding: .6rem .75rem; margin: .5rem 0;
     word-break: break-all; color: var(--text);
   }
+  .mfa-qr {
+    display: flex; justify-content: center; margin: .25rem 0 .75rem;
+  }
+  .mfa-qr:empty { display: none; }
+  .mfa-qr img, .mfa-qr canvas {
+    background: #fff; padding: 8px; border-radius: 8px;
+    width: 160px; height: 160px; image-rendering: pixelated;
+  }
   .mfa-hint { font-size: 12px; color: var(--text2); line-height: 1.5; }
   /* Zone de capture du raccourci clavier (Ctrl+Alt+1476…) */
   .combo-capture {
@@ -365,10 +373,11 @@
     </div>
     <div id="mfa-setup" style="display:none">
       <p class="mfa-hint">
-        Ajoutez ce compte dans votre application d'authentification
-        (Google Authenticator, Aegis, Microsoft Authenticator…), puis
-        saisissez le code affiché pour activer la MFA.
+        Scannez ce QR code avec votre application d'authentification
+        (Google Authenticator, Aegis, Microsoft Authenticator…), ou saisissez
+        le secret ci-dessous, puis entrez le code affiché pour activer la MFA.
       </p>
+      <div class="mfa-qr" id="mfa-qr"></div>
       <div class="mfa-secret" id="mfa-secret">—</div>
       <button class="btn btn-ghost btn-sm" onclick="copyMfaSecret()">
         Copier le secret
@@ -706,6 +715,7 @@
 <!-- ── Toast container ── -->
 <div id="toast-container"></div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
 // ════════════════════════════════════════════════════
 //  CONFIG
@@ -767,6 +777,7 @@ function clearAdminGate() {
   sessionStorage.removeItem('askari_admin_console');
   const mfaCode = document.getElementById('mfa-code');
   if (mfaCode) mfaCode.value = '';
+  renderMfaQr('mfa-qr', '');
   gateCapture?.reset();
   showAuthError('gate-error', '');
   showAuthError('mfa-error', '');
@@ -1007,13 +1018,15 @@ async function submitSecret() {
   if (data.mfa_setup_required) {
     setupBox.style.display = 'block';
     subtitle.textContent = 'Premier enrôlement';
-    document.getElementById('mfa-secret').textContent = mfaSetupSecret;
+    document.getElementById('mfa-secret').textContent = formatMfaSecret(mfaSetupSecret);
     const uri = document.getElementById('mfa-uri');
     uri.href = data.otpauth_url || '#';
     uri.textContent = data.otpauth_url || '—';
+    renderMfaQr('mfa-qr', data.otpauth_url);
   } else {
     setupBox.style.display = 'none';
     subtitle.textContent = 'Code à 6 chiffres';
+    renderMfaQr('mfa-qr', '');
   }
 
   showAuthError('mfa-error', '');
@@ -1065,6 +1078,32 @@ function backToGate() {
   gateCapture?.reset();
   showScreen('gate-screen');
   document.getElementById('gate-capture')?.focus();
+}
+
+// Regroupe le secret par blocs de 4 pour la lecture ; la copie reste brute.
+function formatMfaSecret(secret) {
+  if (!secret) return '—';
+  return secret.replace(/(.{4})/g, '$1 ').trim();
+}
+
+// Affiche le QR code de l'URL otpauth:// (saisie manuelle facultative).
+function renderMfaQr(containerId, url) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.innerHTML = '';
+  if (!url || typeof QRCode === 'undefined') return;
+  try {
+    new QRCode(box, {
+      text: url,
+      width: 160,
+      height: 160,
+      colorDark: '#000000',
+      colorLight: '#ffffff',
+      correctLevel: QRCode.CorrectLevel.M
+    });
+  } catch (err) {
+    console.warn('QR code MFA indisponible', err);
+  }
 }
 
 function copyMfaSecret() {

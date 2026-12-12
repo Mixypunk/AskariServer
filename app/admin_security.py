@@ -124,6 +124,11 @@ def generate_unlock_code(length: int = 32) -> str:
 TOTP_DIGITS = 6
 TOTP_PERIOD = 30
 TOTP_WINDOW = 1          # tolère ±30 s (horloges légèrement décalées)
+# 20 octets → 32 caractères Base32, soit un multiple de 8. C'est la longueur
+# canonique des secrets TOTP et la seule acceptée par certaines applications
+# (un secret plus long, comme 52 caractères, est refusé par Google
+# Authenticator iOS avec « caractère non autorisé »).
+TOTP_SECRET_BYTES = 20
 
 
 def new_mfa_seed() -> str:
@@ -132,12 +137,17 @@ def new_mfa_seed() -> str:
 
 
 def derive_totp_secret(user_id: int, seed: str) -> str:
-    """Dérive le secret Base32 affiché à l'application d'authentification."""
+    """Dérive le secret Base32 affiché à l'application d'authentification.
+
+    On tronque le HMAC à 20 octets (160 bits) pour obtenir 32 caractères
+    Base32 sans padding : la longueur attendue par toutes les applications
+    d'authentification.
+    """
     raw = hmac.new(
         settings.SECRET_KEY.encode("utf-8"),
         f"askaria:totp:{int(user_id)}:{seed}".encode("utf-8"),
         hashlib.sha256,
-    ).digest()
+    ).digest()[:TOTP_SECRET_BYTES]
     return base64.b32encode(raw).decode("ascii").rstrip("=")
 
 

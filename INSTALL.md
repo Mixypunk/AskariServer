@@ -308,9 +308,11 @@ verrouillé par **deux facteurs vérifiés côté serveur** :
    requête ne produit aucun effet (réponse 404 générique).
 2. **MFA TOTP** : après la combinaison, un code à 6 chiffres (Google
    Authenticator, Aegis, Microsoft Authenticator…) est exigé. Au premier
-   déverrouillage, le panneau affiche le secret à enrôler ; les fois suivantes,
-   seul le code est demandé. Le secret TOTP est dérivé de `SECRET_KEY` et d'une
-   graine aléatoire : il n'est pas stocké en clair en base.
+   déverrouillage, le panneau affiche un **QR code** (et le secret en secours) ;
+   les fois suivantes, seul le code est demandé. Le secret TOTP est dérivé de
+   `SECRET_KEY` et d'une graine aléatoire : il n'est pas stocké en clair en base.
+   Il fait 32 caractères Base32 (20 octets), la longueur standard acceptée par
+   toutes les applications d'authentification.
 
 Choisir sa propre combinaison (recommandé). Dans la CLI, tape-la sous forme
 **texte**, par exemple `Ctrl+Alt+1476` ; dans le panneau web, tu appuieras
