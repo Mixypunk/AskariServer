@@ -45,6 +45,11 @@ class User(Base):
     # invalide immédiatement tous les JWT existants (y compris multi-workers).
     token_version = Column(Integer, nullable=False, default=0,
                            server_default=text('0'))
+    # MFA du panneau admin : graine aléatoire (le secret TOTP est dérivé avec
+    # SECRET_KEY, voir app/admin_security.py) + état d'activation.
+    mfa_seed    = Column(String(64), nullable=True)
+    mfa_enabled = Column(Boolean, nullable=False, default=False,
+                         server_default=text('false'))
 
 
 class Artist(Base):
@@ -264,6 +269,7 @@ async def init_db():
             await conn.execute(text("SELECT pg_advisory_xact_lock(948372)"))
         await conn.run_sync(Base.metadata.create_all, checkfirst=True)
         await conn.run_sync(_ensure_user_token_version)
+        await conn.run_sync(_ensure_user_mfa_columns)
         await conn.run_sync(_ensure_recovery_indexes)
 
 
@@ -296,6 +302,20 @@ def _ensure_user_token_version(sync_conn):
     if "token_version" not in columns:
         sync_conn.execute(sa_text(
             "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"
+        ))
+
+
+def _ensure_user_mfa_columns(sync_conn):
+    """Ajoute les colonnes MFA du panneau admin sur une base existante."""
+    from sqlalchemy import inspect, text as sa_text
+    columns = {c["name"] for c in inspect(sync_conn).get_columns("users")}
+    if "mfa_seed" not in columns:
+        sync_conn.execute(sa_text(
+            "ALTER TABLE users ADD COLUMN mfa_seed VARCHAR(64)"
+        ))
+    if "mfa_enabled" not in columns:
+        sync_conn.execute(sa_text(
+            "ALTER TABLE users ADD COLUMN mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE"
         ))
 
 

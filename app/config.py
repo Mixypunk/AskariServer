@@ -59,6 +59,21 @@ class Settings(BaseSettings):
     LOGIN_RATE_LIMIT: int = 5
     LOGIN_RATE_WINDOW: int = 60
 
+    # ── Panneau d'administration web ──────────────────────────────────────────
+    # Hash PBKDF2 de la combinaison secrète (JAMAIS la combinaison en clair).
+    # Générer la valeur avec :
+    #   python -m app.cli hash-unlock
+    # puis la coller dans .env / docker-compose et redémarrer.
+    # Vide = panneau admin verrouillé (aucun déverrouillage possible).
+    ADMIN_UNLOCK_HASH: str = ""
+    ADMIN_UNLOCK_MAX_ATTEMPTS: int = 5
+    ADMIN_UNLOCK_WINDOW_SECONDS: int = 300
+
+    # MFA TOTP après la combinaison secrète.
+    ADMIN_MFA_ISSUER: str = "Askaria"
+    ADMIN_MFA_CHALLENGE_TTL_MINUTES: int = 5
+    ADMIN_CONSOLE_TTL_MINUTES: int = 480          # 8 h
+
     # ── Récupération de compte (mot de passe / nom d'utilisateur) ─────────────
     # Envoi d'emails via SMTP. Laisser SMTP_HOST vide désactive la récupération
     # en libre-service (seul l'admin peut alors réinitialiser un mot de passe).
@@ -84,6 +99,10 @@ class Settings(BaseSettings):
     @property
     def smtp_configured(self) -> bool:
         return bool(self.SMTP_HOST.strip() and self.SMTP_FROM.strip())
+
+    @property
+    def admin_unlock_configured(self) -> bool:
+        return bool((self.ADMIN_UNLOCK_HASH or "").strip())
 
     @property
     def music_dirs_list(self) -> List[str]:

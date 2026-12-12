@@ -320,6 +320,12 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
 #toast.on{opacity:1;transform:translateX(-50%) translateY(0);}
 
 /* ADMIN */
+.aerr{color:#f87171;font-size:12.5px;line-height:1.4;min-height:17px;margin-bottom:6px;}
+.amfa-secret{font-family:monospace;font-size:12px;letter-spacing:.04em;
+  background:var(--bg3);border:1px solid var(--bd);border-radius:7px;
+  padding:8px 10px;margin-bottom:8px;word-break:break-all;color:var(--t1);}
+.amfa-hint{font-size:12px;color:var(--t2);line-height:1.5;margin-bottom:8px;}
+.amfa-hint a{color:var(--ac);word-break:break-all;}
 .au{display:flex;align-items:center;justify-content:space-between;
   background:var(--bg2);border-radius:9px;padding:12px 14px;
   border:1px solid var(--bd);margin-bottom:8px;}
@@ -595,7 +601,7 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
   <div class="pright">
     <button class="cbtn" onclick="togMute()"><svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 010 7.07"/><path d="M19.07 4.93a10 10 0 010 14.14"/></svg></button>
     <div class="vb" id="vb" onclick="setVol(event)"><div class="vf" id="vf" style="width:80%"></div></div>
-    <button class="cbtn" onclick="go('admin')" style="margin-left:6px" title="Admin"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 010 14.14M4.93 4.93a10 10 0 000 14.14"/></svg></button>
+    <button class="cbtn" id="btn-admin" onclick="go('admin')" style="margin-left:6px" title="Admin"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 010 14.14M4.93 4.93a10 10 0 000 14.14"/></svg></button>
   </div>
 </div>
 </div><!-- /app -->
@@ -644,6 +650,46 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
   </div>
 </div>
 
+<!-- ADMIN GATE MODAL (combinaison secrète + MFA) -->
+<div class="modal" id="admingate">
+  <div class="mbox">
+    <div class="mtit">Accès administrateur</div>
+
+    <div id="ag-secret-step">
+      <p class="amfa-hint">Saisissez la combinaison secrète pour déverrouiller le panneau.</p>
+      <input type="password" class="minp" id="ag-code" placeholder="Combinaison secrète"
+             autocomplete="off">
+      <div class="aerr" id="ag-error"></div>
+      <div class="macts">
+        <button class="mbtn s" onclick="closeAdminGate()">Annuler</button>
+        <button class="mbtn p" onclick="submitAdminSecret()">Déverrouiller</button>
+      </div>
+    </div>
+
+    <div id="ag-mfa-step" style="display:none">
+      <div id="ag-mfa-setup" style="display:none">
+        <p class="amfa-hint">
+          Ajoutez ce compte dans votre application d'authentification
+          (Google Authenticator, Aegis…), puis saisissez le code affiché pour
+          activer la MFA.
+        </p>
+        <div class="amfa-secret" id="ag-mfa-secret">—</div>
+        <p class="amfa-hint">Lien d'ajout direct :<br>
+          <a id="ag-mfa-uri" href="#" target="_blank" rel="noopener">—</a>
+        </p>
+      </div>
+      <p class="amfa-hint" id="ag-mfa-label">Code à 6 chiffres de votre application.</p>
+      <input type="text" class="minp" id="ag-mfa-code" inputmode="numeric"
+             maxlength="6" placeholder="000000" autocomplete="one-time-code">
+      <div class="aerr" id="ag-mfa-error"></div>
+      <div class="macts">
+        <button class="mbtn s" onclick="backToAdminSecret()">Retour</button>
+        <button class="mbtn p" onclick="submitAdminMfa()">Valider</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- QR MODAL -->
 <div class="modal" id="qrm">
   <div class="mbox" style="text-align:center">
@@ -674,11 +720,24 @@ let sf = 'all', stmr = null, sr = {};
 let hist = [], plmode = 'new', plid = null, aplQ = null;
 const aud = document.getElementById('aud');
 
+// Verrou du panneau admin : combinaison secrète + MFA.
+// Le jeton de console vit en sessionStorage (oublié à la fermeture de l'onglet).
+let adminConsole = sessionStorage.getItem('askari_admin_console') || '';
+let adminUnlocked = false;       // déverrouillé dans cette page
+let adminChallenge = '';         // challenge MFA en cours
+let agSetupSecret = '';          // secret affiché au premier enrôlement
+let agPending = null;            // action à exécuter après déverrouillage
+
 // ── API ────────────────────────────────────────────────────────────
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     ...opts,
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok, ...(opts.headers || {}) }
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + tok,
+      ...(adminConsole ? { 'X-Admin-Console': adminConsole } : {}),
+      ...(opts.headers || {})
+    }
   });
   if (r.status === 401) { doLogout(); return null; }
   if (!r.ok) return null;
@@ -715,6 +774,9 @@ async function doLogin() {
       return;
     }
     const d = await r.json(); tok = d.accesstoken;
+    // Nouvelle connexion : on ne réutilise jamais un déverrouillage admin
+    // laissé par un autre compte dans le même onglet.
+    resetAdminGate();
     localStorage.setItem('ask_tok', tok); boot();
   } catch (err) {
     e.textContent = 'Erreur réseau — serveur inaccessible';
@@ -724,6 +786,7 @@ async function doLogin() {
 
 function doLogout() {
   localStorage.removeItem('ask_tok'); tok = null;
+  resetAdminGate();
   document.getElementById('login').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
 }
@@ -734,6 +797,16 @@ async function boot() {
   const h = new Date().getHours();
   document.getElementById('hgreet').textContent =
     (h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir') + ' 👋';
+
+  // L'onglet Administration n'est proposé qu'aux admins (le serveur refuse
+  // de toute façon les comptes `user` sur les routes admin).
+  const me = await api('/auth/user');
+  const isAdmin = me?.role === 'admin';
+  for (const id of ['ni-admin', 'btn-admin']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = isAdmin ? '' : 'none';
+  }
+
   await loadLib(); renderHome(); renderSbPls();
 }
 
@@ -748,7 +821,12 @@ async function loadLib() {
 }
 
 // ── NAVIGATION ─────────────────────────────────────────────────────
-function go(name, push = true) {
+async function go(name, push = true) {
+  if (name === 'admin') { await openAdminPanel(push); return; }
+  showPage(name, push);
+}
+
+function showPage(name, push = true) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('on'));
   document.querySelectorAll('.ni').forEach(n => n.classList.remove('on'));
   document.getElementById('p-' + name)?.classList.add('on');
@@ -760,6 +838,143 @@ function go(name, push = true) {
   if (name === 'search') setTimeout(() => document.getElementById('sinp')?.focus(), 80);
 }
 function back() { hist.pop(); go(hist[hist.length - 1] || 'home', false); }
+
+// ── ADMIN GATE (combinaison + MFA) ─────────────────────────────────
+async function openAdminPanel(push) {
+  if (adminUnlocked) { showPage('admin', push); return; }
+
+  // Reprise d'une session de console encore valide.
+  if (adminConsole) {
+    const r = await fetch('/auth/admin/console', {
+      headers: { 'Authorization': 'Bearer ' + adminConsole }
+    }).catch(() => null);
+    if (r?.ok) { adminUnlocked = true; showPage('admin', push); return; }
+    adminConsole = '';
+    sessionStorage.removeItem('askari_admin_console');
+  }
+
+  agPending = () => showPage('admin', push);
+  showAdminGateStep('secret');
+  document.getElementById('admingate').classList.add('on');
+  setTimeout(() => document.getElementById('ag-code')?.focus(), 80);
+}
+
+function showAdminGateStep(step) {
+  document.getElementById('ag-secret-step').style.display = step === 'secret' ? '' : 'none';
+  document.getElementById('ag-mfa-step').style.display = step === 'mfa' ? '' : 'none';
+  setAgError('ag-error', '');
+  setAgError('ag-mfa-error', '');
+}
+
+function setAgError(id, msg) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = msg;
+}
+
+function closeAdminGate() {
+  agPending = null;
+  adminChallenge = '';
+  agSetupSecret = '';
+  document.getElementById('admingate').classList.remove('on');
+  resetAdminGate();
+}
+
+function resetAdminGate() {
+  adminUnlocked = false;
+  adminChallenge = '';
+  agSetupSecret = '';
+  adminConsole = '';
+  sessionStorage.removeItem('askari_admin_console');
+  const c = document.getElementById('ag-code');
+  const m = document.getElementById('ag-mfa-code');
+  if (c) c.value = '';
+  if (m) m.value = '';
+  setAgError('ag-error', '');
+  setAgError('ag-mfa-error', '');
+}
+
+async function submitAdminSecret() {
+  const code = document.getElementById('ag-code').value;
+  if (!code) { setAgError('ag-error', 'Saisissez la combinaison.'); return; }
+  setAgError('ag-error', '');
+
+  const r = await fetch('/auth/admin/unlock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
+    body: JSON.stringify({ code })
+  }).catch(() => null);
+  const data = r ? await r.json().catch(() => null) : null;
+
+  if (!r || !r.ok) {
+    if (r?.status === 401) { doLogout(); return; }
+    const msg = (r?.status === 503 || r?.status === 429)
+      ? (data?.detail || 'Réessayez plus tard.')
+      : 'Combinaison invalide.';
+    setAgError('ag-error', msg);
+    return;
+  }
+
+  adminChallenge = data.challenge || '';
+  agSetupSecret = data.secret || '';
+
+  const setup = document.getElementById('ag-mfa-setup');
+  if (data.mfa_setup_required) {
+    setup.style.display = '';
+    document.getElementById('ag-mfa-secret').textContent = agSetupSecret;
+    const a = document.getElementById('ag-mfa-uri');
+    a.href = data.otpauth_url || '#';
+    a.textContent = data.otpauth_url || '—';
+  } else {
+    setup.style.display = 'none';
+  }
+
+  showAdminGateStep('mfa');
+  setTimeout(() => document.getElementById('ag-mfa-code')?.focus(), 80);
+}
+
+function backToAdminSecret() {
+  adminChallenge = '';
+  agSetupSecret = '';
+  document.getElementById('ag-mfa-code').value = '';
+  showAdminGateStep('secret');
+  setTimeout(() => document.getElementById('ag-code')?.focus(), 80);
+}
+
+async function submitAdminMfa() {
+  const code = document.getElementById('ag-mfa-code').value.replace(/\s/g, '');
+  if (!/^\d{6}$/.test(code)) {
+    setAgError('ag-mfa-error', 'Saisissez le code à 6 chiffres.'); return;
+  }
+  if (!adminChallenge) {
+    setAgError('ag-mfa-error', 'Session expirée. Recommencez.');
+    backToAdminSecret(); return;
+  }
+  setAgError('ag-mfa-error', '');
+
+  const r = await fetch('/auth/admin/mfa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ challenge: adminChallenge, code })
+  }).catch(() => null);
+  const data = r ? await r.json().catch(() => null) : null;
+
+  if (!r || !r.ok) {
+    setAgError('ag-mfa-error', r?.status === 429
+      ? (data?.detail || 'Trop de tentatives.')
+      : 'Code invalide ou expiré.');
+    return;
+  }
+
+  adminConsole = data.console_token || '';
+  sessionStorage.setItem('askari_admin_console', adminConsole);
+  adminUnlocked = true;
+  adminChallenge = '';
+  agSetupSecret = '';
+  document.getElementById('admingate').classList.remove('on');
+  const pending = agPending; agPending = null;
+  if (pending) pending();
+}
 
 // ── HOME ───────────────────────────────────────────────────────────
 async function renderHome() {
@@ -1478,6 +1693,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') { e.preventDefault(); go('search'); }
   if (e.code === 'Escape') {
     closeLyrics(); closeCtx();
+    if (document.getElementById('admingate')?.classList.contains('on')) closeAdminGate();
     document.querySelectorAll('.modal').forEach(m => m.classList.remove('on'));
   }
 });
@@ -1486,6 +1702,8 @@ function updVol() {
 }
 document.getElementById('lp').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 document.getElementById('lu').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+document.getElementById('ag-code').addEventListener('keydown', e => { if (e.key === 'Enter') submitAdminSecret(); });
+document.getElementById('ag-mfa-code').addEventListener('keydown', e => { if (e.key === 'Enter') submitAdminMfa(); });
 
 
 // ── PROFIL ─────────────────────────────────────────────────────────────────
@@ -1701,6 +1919,7 @@ window.addEventListener('load', async () => {
     tok = t;
     const r = await fetch('/auth/user', { headers: { 'Authorization': 'Bearer ' + t } });
     if (r.ok) { boot(); return; }
+    tok = null; resetAdminGate();
     localStorage.removeItem('ask_tok');
   }
 });

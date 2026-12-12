@@ -297,12 +297,57 @@ POST /auth/admin/reset-password
 {"username": "<username ou email>", "new_password": "..."}
 ```
 
+### Panneau d'administration web (combinaison secrète + MFA)
+
+L'URL `/admin` reste publiquement accessible, mais le tableau de bord est
+verrouillé par **deux facteurs vérifiés côté serveur** :
+
+1. **Combinaison secrète** : elle n'est jamais stockée en clair. Le serveur ne
+   conserve que son hash PBKDF2-HMAC-SHA256 dans `ADMIN_UNLOCK_HASH`. Elle ne
+   fonctionne que pour un compte de rôle `admin` : avec un compte `user`, la
+   requête ne produit aucun effet (réponse 404 générique).
+2. **MFA TOTP** : après la combinaison, un code à 6 chiffres (Google
+   Authenticator, Aegis, Microsoft Authenticator…) est exigé. Au premier
+   déverrouillage, le panneau affiche le secret à enrôler ; les fois suivantes,
+   seul le code est demandé. Le secret TOTP est dérivé de `SECRET_KEY` et d'une
+   graine aléatoire : il n'est pas stocké en clair en base.
+
+Générer la combinaison et son hash (la combinaison s'affiche **une seule fois**) :
+
+```bash
+docker compose exec askariserver python -m app.cli hash-unlock --generate
+```
+
+Copier la ligne `ADMIN_UNLOCK_HASH='...'` dans `.env` (ou les variables
+d'environnement du conteneur), **en conservant les guillemets simples** : les
+`$` du hash ne doivent pas être interprétés par Docker Compose. Puis
+redémarrer. Pour choisir soi-même la
+combinaison (saisie masquée) :
+
+```bash
+docker compose exec askariserver python -m app.cli hash-unlock
+```
+
+En cas de perte de l'application d'authentification, réinitialiser la MFA d'un
+admin (toutes ses sessions sont révoquées) :
+
+```bash
+docker compose exec askariserver python -m app.cli reset-mfa <username>
+```
+
+Le jeton de console admin délivré après la MFA expire au bout de 8 h
+(`ADMIN_CONSOLE_TTL_MINUTES`) ou à la déconnexion.
+
+Le lecteur web (`/`) applique le même verrou : l'onglet **Administration**
+n'est proposé qu'aux comptes `admin` et demande la combinaison puis la MFA
+avant d'afficher la page. Un compte `user` ne voit pas cet onglet.
+
 ### Migration de base de données
 
-La fonctionnalité ajoute `users.token_version` et la table
-`password_reset_codes`. **Le serveur crée automatiquement ce qui manque au
-démarrage**, y compris sur une base existante : un simple redémarrage du
-conteneur suffit.
+Les fonctionnalités ajoutent `users.token_version`, `users.mfa_seed`,
+`users.mfa_enabled` et la table `password_reset_codes`. **Le serveur crée
+automatiquement ce qui manque au démarrage**, y compris sur une base existante :
+un simple redémarrage du conteneur suffit.
 
 Pour un environnement de développement disposant du dépôt complet, vous
 pouvez aussi lancer :
@@ -335,6 +380,12 @@ alembic upgrade head
 | `SMTP_FROM` | — | Expéditeur, ex. `Askaria <no-reply@ex.fr>` |
 | `RECOVERY_CODE_TTL_MINUTES` | `15` | Durée de validité du code |
 | `RECOVERY_MIN_PASSWORD_LENGTH` | `8` | Longueur minimale du nouveau mot de passe |
+| `ADMIN_UNLOCK_HASH` | — | Hash PBKDF2 de la combinaison admin (vide = verrouillé) |
+| `ADMIN_UNLOCK_MAX_ATTEMPTS` | `5` | Tentatives admin/MFA par fenêtre |
+| `ADMIN_UNLOCK_WINDOW_SECONDS` | `300` | Fenêtre du rate-limit admin |
+| `ADMIN_MFA_CHALLENGE_TTL_MINUTES` | `5` | Durée du challenge MFA |
+| `ADMIN_CONSOLE_TTL_MINUTES` | `480` | Durée de la session de console admin |
+| `ADMIN_MFA_ISSUER` | `Askaria` | Nom affiché dans l'application TOTP |
 | `LASTFM_API_KEY` | — | API Key Last.fm |
 | `LASTFM_API_SECRET` | — | Secret Last.fm |
 | `LASTFM_USERNAME` | — | Pseudo Last.fm |

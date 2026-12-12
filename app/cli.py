@@ -21,6 +21,7 @@ import sys
 import bcrypt
 from sqlalchemy import select
 
+from .admin_security import generate_unlock_code, hash_unlock_code
 from .config import settings
 from .database import AsyncSessionLocal, User
 
@@ -44,6 +45,43 @@ async def _reset_password(username: str, password: str) -> int:
         print(f"✅ Mot de passe de '{username}' réinitialisé.")
         print("   Toutes ses sessions actives ont été révoquées.")
         return 0
+
+
+async def _reset_mfa(username: str) -> int:
+    """Supprime l'enrôlement MFA d'un compte (secours admin)."""
+    async with AsyncSessionLocal() as db:
+        user = (await db.execute(
+            select(User).where(User.username == username)
+        )).scalar_one_or_none()
+        if not user:
+            print(f"❌ Utilisateur '{username}' introuvable.")
+            return 1
+
+        user.mfa_seed = None
+        user.mfa_enabled = False
+        # Invalide les éventuels jetons de console admin encore actifs.
+        user.token_version = (user.token_version or 0) + 1
+        await db.commit()
+
+        print(f"✅ MFA réinitialisée pour '{username}'.")
+        print("   Le prochain déverrouillage admin proposera un nouvel enrôlement.")
+        print("   Toutes les sessions de ce compte ont été révoquées.")
+        return 0
+
+
+def _print_unlock_hash(code: str, generated: bool) -> None:
+    print("")
+    if generated:
+        print("Combinaison secrète générée — notez-la maintenant :")
+        print(f"  {code}")
+        print("")
+    print("Ajoutez cette ligne dans .env (ou dans les variables d'environnement")
+    print("du conteneur), puis redémarrez le serveur. Les guillemets simples")
+    print("sont importants : ils empêchent Docker Compose d'interpréter les '$'")
+    print("du hash comme des variables :")
+    print("")
+    print(f"ADMIN_UNLOCK_HASH='{hash_unlock_code(code)}'")
+    print("")
 
 
 def _read_password() -> str | None:
@@ -78,6 +116,25 @@ def main() -> None:
         help="Mot de passe (déconseillé : visible dans l'historique shell)",
     )
 
+    hash_unlock = sub.add_parser(
+        "hash-unlock",
+        help="Génère ADMIN_UNLOCK_HASH (combinaison du panneau admin)",
+    )
+    hash_unlock.add_argument(
+        "--generate", action="store_true",
+        help="Génère une combinaison aléatoire au lieu de la demander",
+    )
+    hash_unlock.add_argument(
+        "--length", type=int, default=32,
+        help="Longueur de la combinaison générée (défaut : 32)",
+    )
+
+    reset_mfa = sub.add_parser(
+        "reset-mfa",
+        help="Supprime l'enrôlement MFA du panneau admin d'un utilisateur",
+    )
+    reset_mfa.add_argument("username", help="Nom d'utilisateur")
+
     args = parser.parse_args()
 
     if args.command == "reset-password":
@@ -85,6 +142,27 @@ def main() -> None:
         if not password:
             sys.exit(1)
         sys.exit(asyncio.run(_reset_password(args.username, password)))
+
+    if args.command == "hash-unlock":
+        if args.generate:
+            code = generate_unlock_code(args.length)
+            _print_unlock_hash(code, generated=True)
+            sys.exit(0)
+
+        code = getpass.getpass("Combinaison secrète : ")
+        confirm = getpass.getpass("Confirmer la combinaison : ")
+        if code != confirm:
+            print("❌ Les combinaisons ne correspondent pas.")
+            sys.exit(1)
+        try:
+            _print_unlock_hash(code, generated=False)
+        except ValueError as exc:
+            print(f"❌ {exc}")
+            sys.exit(1)
+        sys.exit(0)
+
+    if args.command == "reset-mfa":
+        sys.exit(asyncio.run(_reset_mfa(args.username)))
 
 
 if __name__ == "__main__":

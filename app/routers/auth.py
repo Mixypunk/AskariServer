@@ -15,6 +15,14 @@ from ..database import get_db, User, PasswordResetCode
 from ..config import settings
 from ..mailer import send_recovery_email
 from ..rate_limit import enforce_rate_limit, reset_rate_limit
+from ..admin_security import (
+    derive_totp_secret,
+    mfa_seed_fingerprint,
+    new_mfa_seed,
+    otpauth_url,
+    verify_totp,
+    verify_unlock_code,
+)
 
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
@@ -86,6 +94,25 @@ def create_token(user_id: int, token_type: str = "access",
         },
         settings.SECRET_KEY, algorithm="HS256"
     )
+
+
+def _create_admin_token(
+    user: User,
+    token_type: str,
+    minutes: int,
+    extra: Optional[dict] = None,
+) -> str:
+    """Jetons courts réservés au panneau admin (challenge MFA / console)."""
+    now = datetime.utcnow()
+    payload = {
+        "sub": str(user.id),
+        "type": token_type,
+        "exp": now + timedelta(minutes=minutes),
+        "iat": int(now.timestamp()),
+        "ver": int(user.token_version or 0),
+        **(extra or {}),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
 
 
 def decode_token(token: str) -> Optional[dict]:
@@ -247,6 +274,243 @@ async def list_users_public(
     result = await db.execute(select(User).where(User.is_active == True))
     users = result.scalars().all()
     return {"users": [{"username": u.username} for u in users]}
+
+
+# ── Panneau d'administration web : combinaison secrète + MFA ──────────────────
+#
+# Flux :
+#   1. L'utilisateur se connecte normalement (JWT `access`).
+#   2. POST /auth/admin/unlock avec la combinaison secrète.
+#      • compte non-admin → 404 (aucune information, aucun effet) ;
+#      • combinaison fausse → 403 générique, rate-limité ;
+#      • combinaison correcte → challenge MFA (5 min).
+#        - si la MFA n'est pas encore configurée, le secret TOTP à scanner est
+#          renvoyé une seule fois (enrôlement) ;
+#   3. POST /auth/admin/mfa avec le challenge + le code à 6 chiffres.
+#      → jeton de console admin (8 h par défaut), distinct de l'access token.
+#
+# La combinaison n'est jamais stockée en clair : seul son hash PBKDF2 figure
+# dans `ADMIN_UNLOCK_HASH` (voir app/admin_security.py et la CLI).
+
+class AdminUnlockRequest(BaseModel):
+    code: str
+
+
+class AdminMfaRequest(BaseModel):
+    challenge: str
+    code: str
+
+
+def _admin_mfa_error() -> HTTPException:
+    """Réponse volontairement générique (pas d'énumération / d'oracle)."""
+    return HTTPException(status_code=401, detail="Code MFA invalide ou expiré.")
+
+
+async def _check_admin_mfa_rate(db: AsyncSession, user_id: int) -> None:
+    await enforce_rate_limit(
+        db,
+        f"admin-mfa:{user_id}",
+        settings.ADMIN_UNLOCK_MAX_ATTEMPTS,
+        settings.ADMIN_UNLOCK_WINDOW_SECONDS,
+        detail="Trop de tentatives MFA. Réessayez dans quelques minutes.",
+    )
+
+
+@router.get("/admin/status")
+async def admin_gate_status(user: User = Depends(get_current_user)):
+    """État du verrou admin — réservé aux admins (404 pour les autres)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=404, detail="Non trouve")
+    return {
+        "configured": settings.admin_unlock_configured,
+        "mfa_enabled": bool(user.mfa_enabled),
+    }
+
+
+@router.post("/admin/unlock")
+async def admin_unlock(
+    req: AdminUnlockRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Vérifie la combinaison secrète, puis prépare le challenge MFA."""
+    # Un compte non-admin ne doit rien déclencher : même réponse qu'une route
+    # inexistante, et surtout aucune génération de secret MFA.
+    if user.role != "admin":
+        raise HTTPException(status_code=404, detail="Non trouve")
+
+    if not settings.admin_unlock_configured:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Le déverrouillage administrateur n'est pas configuré sur ce "
+                "serveur (ADMIN_UNLOCK_HASH manquant)."
+            ),
+        )
+
+    await enforce_rate_limit(
+        db,
+        f"admin-unlock:{user.id}",
+        settings.ADMIN_UNLOCK_MAX_ATTEMPTS,
+        settings.ADMIN_UNLOCK_WINDOW_SECONDS,
+        detail="Trop de tentatives. Réessayez dans quelques minutes.",
+    )
+
+    if not verify_unlock_code(req.code or ""):
+        raise HTTPException(status_code=403, detail="Combinaison invalide.")
+
+    # Succès : le compteur de combinaison est remis à zéro.
+    await reset_rate_limit(db, f"admin-unlock:{user.id}")
+
+    if user.mfa_enabled:
+        if not user.mfa_seed:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "MFA activée mais secret absent. Réinitialisez-la avec : "
+                    "python -m app.cli reset-mfa <username>"
+                ),
+            )
+        challenge = _create_admin_token(
+            user,
+            "admin_mfa",
+            settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES,
+            {
+                "setup": False,
+                "seed_fp": mfa_seed_fingerprint(user.id, user.mfa_seed),
+            },
+        )
+        return {
+            "mfa_required": True,
+            "challenge": challenge,
+            "expires_in": settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES * 60,
+        }
+
+    # Premier déverrouillage : enrôlement TOTP. La graine est conservée si un
+    # enrôlement précédent a été interrompu (le même QR code reste valable).
+    if not user.mfa_seed:
+        user.mfa_seed = new_mfa_seed()
+        await db.commit()
+        await db.refresh(user)
+
+    secret = derive_totp_secret(user.id, user.mfa_seed)
+    challenge = _create_admin_token(
+        user,
+        "admin_mfa",
+        settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES,
+        {
+            "setup": True,
+            "seed_fp": mfa_seed_fingerprint(user.id, user.mfa_seed),
+        },
+    )
+    return {
+        "mfa_setup_required": True,
+        "challenge": challenge,
+        "secret": secret,
+        "otpauth_url": otpauth_url(
+            secret, user.username, settings.ADMIN_MFA_ISSUER
+        ),
+        "expires_in": settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES * 60,
+    }
+
+
+@router.post("/admin/mfa")
+async def admin_mfa(
+    req: AdminMfaRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Valide le code TOTP et délivre le jeton de console admin."""
+    payload = decode_token(req.challenge or "")
+    if payload.get("type") != "admin_mfa":
+        raise _admin_mfa_error()
+
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise _admin_mfa_error()
+
+    user = await db.get(User, user_id)
+    if not user or not user.is_active or user.role != "admin":
+        raise _admin_mfa_error()
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        raise _admin_mfa_error()
+    if not user.mfa_seed:
+        raise _admin_mfa_error()
+    if not hmac.compare_digest(
+        str(payload.get("seed_fp", "")),
+        mfa_seed_fingerprint(user.id, user.mfa_seed),
+    ):
+        raise _admin_mfa_error()
+
+    await _check_admin_mfa_rate(db, user.id)
+
+    secret = derive_totp_secret(user.id, user.mfa_seed)
+    if not verify_totp(secret, req.code or ""):
+        raise _admin_mfa_error()
+
+    is_setup = bool(payload.get("setup"))
+    if is_setup:
+        if not user.mfa_enabled:
+            user.mfa_enabled = True
+            await db.commit()
+    elif not user.mfa_enabled:
+        # Le challenge de connexion n'est valable que si la MFA est active.
+        raise _admin_mfa_error()
+
+    await reset_rate_limit(db, f"admin-mfa:{user.id}")
+
+    console_token = _create_admin_token(
+        user,
+        "admin_console",
+        settings.ADMIN_CONSOLE_TTL_MINUTES,
+        {"scope": "admin_console"},
+    )
+    return {
+        "console_token": console_token,
+        "expires_in": settings.ADMIN_CONSOLE_TTL_MINUTES * 60,
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+        },
+    }
+
+
+@router.get("/admin/console")
+async def admin_console_info(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    db: AsyncSession = Depends(get_db),
+):
+    """Vérifie la validité du jeton de console admin (reprise de session)."""
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="Non authentifie")
+
+    payload = decode_token(credentials.credentials)
+    if payload.get("type") != "admin_console":
+        raise HTTPException(status_code=401, detail="Token de console invalide")
+
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token de console invalide")
+
+    user = await db.get(User, user_id)
+    if not user or not user.is_active or user.role != "admin":
+        raise HTTPException(status_code=401, detail="Token de console invalide")
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        raise HTTPException(status_code=401, detail="Session expirée")
+
+    return {
+        "ok": True,
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+        },
+        "expires_in": max(
+            0, int(payload.get("exp", 0) - datetime.utcnow().timestamp())
+        ),
+    }
 
 
 @router.get("/users/no-email")

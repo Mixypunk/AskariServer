@@ -28,8 +28,8 @@
     display: flex; flex-direction: column;
   }
 
-  /* ── Login ── */
-  #login-screen {
+  /* ── Authentification (login / combinaison / MFA) ── */
+  #login-screen, #gate-screen, #mfa-screen {
     display: flex; align-items: center; justify-content: center;
     min-height: 100vh; padding: 1rem;
   }
@@ -41,6 +41,21 @@
   .login-logo .icon { font-size: 48px; margin-bottom: .5rem; }
   .login-logo h1 { font-size: 22px; font-weight: 700; color: var(--text); }
   .login-logo p { font-size: 13px; color: var(--text2); margin-top: 4px; }
+  .login-box a { color: var(--accent2); word-break: break-all; font-size: 12px; }
+  .mfa-secret {
+    font-family: monospace; font-size: 12px; letter-spacing: .04em;
+    background: var(--bg3); border: 1px solid var(--border);
+    border-radius: 8px; padding: .6rem .75rem; margin: .5rem 0;
+    word-break: break-all; color: var(--text);
+  }
+  .mfa-hint { font-size: 12px; color: var(--text2); line-height: 1.5; }
+  .auth-error {
+    color: var(--red); font-size: 13px; margin-bottom: .75rem;
+    display: none; line-height: 1.4;
+  }
+  .auth-alt {
+    width: 100%; justify-content: center; margin-top: .6rem;
+  }
 
   /* ── App ── */
   #app { display: none; flex-direction: column; min-height: 100vh; }
@@ -287,9 +302,70 @@
       <label>Mot de passe</label>
       <input id="login-pass" type="password" placeholder="••••••••" autocomplete="current-password">
     </div>
-    <div id="login-error" style="color:var(--red);font-size:13px;margin-bottom:.75rem;display:none"></div>
+    <div id="login-error" class="auth-error"></div>
     <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="doLogin()">
       Se connecter
+    </button>
+  </div>
+</div>
+
+<!-- ── COMBINAISON SECRÈTE ────────────────────────────────────── -->
+<div id="gate-screen" style="display:none">
+  <div class="login-box">
+    <div class="login-logo">
+      <div class="icon">🔐</div>
+      <h1>Accès administrateur</h1>
+      <p>Combinaison secrète</p>
+    </div>
+    <div class="form-group">
+      <label>Combinaison</label>
+      <input id="gate-code" type="password" placeholder="••••••••••••"
+             autocomplete="off" autofocus>
+    </div>
+    <div id="gate-error" class="auth-error"></div>
+    <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="submitSecret()">
+      Déverrouiller
+    </button>
+    <button class="btn btn-ghost auth-alt" onclick="logout()">
+      Annuler
+    </button>
+  </div>
+</div>
+
+<!-- ── MFA ────────────────────────────────────────────────────── -->
+<div id="mfa-screen" style="display:none">
+  <div class="login-box">
+    <div class="login-logo">
+      <div class="icon">📱</div>
+      <h1>Vérification MFA</h1>
+      <p id="mfa-subtitle">Code à 6 chiffres</p>
+    </div>
+    <div id="mfa-setup" style="display:none">
+      <p class="mfa-hint">
+        Ajoutez ce compte dans votre application d'authentification
+        (Google Authenticator, Aegis, Microsoft Authenticator…), puis
+        saisissez le code affiché pour activer la MFA.
+      </p>
+      <div class="mfa-secret" id="mfa-secret">—</div>
+      <button class="btn btn-ghost btn-sm" onclick="copyMfaSecret()">
+        Copier le secret
+      </button>
+      <p class="mfa-hint" style="margin-top:.75rem">
+        Lien d'ajout direct :<br>
+        <a id="mfa-uri" href="#" target="_blank" rel="noopener">—</a>
+      </p>
+    </div>
+    <div class="form-group" style="margin-top:1rem">
+      <label>Code d'authentification</label>
+      <input id="mfa-code" type="text" inputmode="numeric" pattern="[0-9]*"
+             maxlength="6" placeholder="000000" autocomplete="one-time-code">
+    </div>
+    <div id="mfa-error" class="auth-error"></div>
+    <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="submitMfa()">
+      Valider
+    </button>
+    <button class="btn btn-ghost auth-alt" onclick="backToGate()">
+      Retour
     </button>
   </div>
 </div>
@@ -615,6 +691,15 @@ const API = window.location.origin;
 let token = localStorage.getItem('askari_token') || '';
 let currentPage = 'dashboard';
 
+// Verrou du panneau admin : combinaison secrète + MFA.
+// Le jeton de console est volontairement en sessionStorage (oublié à la
+// fermeture de l'onglet), contrairement au jeton du lecteur.
+let adminConsoleToken = sessionStorage.getItem('askari_admin_console') || '';
+let adminChallenge = '';
+let mfaSetupSecret = '';
+let appInitialized = false;
+let scanPollTimer = null;
+
 // Lib pagination
 let libPage = 0;
 const PAGE_SIZE = 50;
@@ -629,12 +714,40 @@ async function api(method, path, body) {
   const opts = {
     method,
     headers: { 'Content-Type': 'application/json',
-                ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+                ...(adminConsoleToken ? { 'X-Admin-Console': adminConsoleToken } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   };
   const r = await fetch(API + path, opts);
   if (r.status === 401) { logout(); return null; }
   return r.ok ? r.json() : null;
+}
+
+function showScreen(id) {
+  for (const screen of ['login-screen', 'gate-screen', 'mfa-screen', 'app']) {
+    document.getElementById(screen).style.display = 'none';
+  }
+  const el = document.getElementById(id);
+  el.style.display = (id === 'app') ? 'flex' : 'flex';
+}
+
+function showAuthError(id, msg) {
+  const el = document.getElementById(id);
+  el.textContent = msg;
+  el.style.display = msg ? 'block' : 'none';
+}
+
+function clearAdminGate() {
+  adminChallenge = '';
+  mfaSetupSecret = '';
+  adminConsoleToken = '';
+  sessionStorage.removeItem('askari_admin_console');
+  const mfaCode = document.getElementById('mfa-code');
+  const gateCode = document.getElementById('gate-code');
+  if (mfaCode) mfaCode.value = '';
+  if (gateCode) gateCode.value = '';
+  showAuthError('gate-error', '');
+  showAuthError('mfa-error', '');
 }
 
 function toast(msg, type = 'success') {
@@ -670,44 +783,207 @@ async function doLogin() {
   const username = document.getElementById('login-user').value.trim();
   const password = document.getElementById('login-pass').value;
   if (!username || !password) {
-    showLoginError('Remplir tous les champs'); return;
+    showAuthError('login-error', 'Remplir tous les champs'); return;
   }
+  showAuthError('login-error', '');
+
   const data = await fetch(API + '/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password })
   }).then(r => r.json()).catch(() => null);
 
-  if (data?.accesstoken) {
+  // Le panneau est réservé aux admins. Pour un compte `user`, on ne conserve
+  // aucun jeton et on affiche le même message que des identifiants invalides :
+  // « il ne se passe rien » côté panneau administrateur.
+  if (data?.accesstoken && data.user?.role === 'admin') {
     token = data.accesstoken;
+    // Une connexion explicite repart toujours de zéro : on n'hérite jamais
+    // du déverrouillage d'une session précédente (autre admin, autre onglet).
+    clearAdminGate();
     localStorage.setItem('askari_token', token);
     localStorage.setItem('askari_user', data.user?.username || username);
     document.getElementById('sidebar-user').textContent = data.user?.username || username;
-    document.getElementById('login-screen').style.display = 'none';
-    document.getElementById('app').style.display = 'flex';
-    initApp();
+    await beginAdminGate();
   } else {
-    showLoginError('Identifiants incorrects');
+    token = '';
+    localStorage.removeItem('askari_token');
+    localStorage.removeItem('askari_user');
+    showAuthError('login-error', 'Identifiants incorrects');
   }
 }
 
 function showLoginError(msg) {
-  const el = document.getElementById('login-error');
-  el.textContent = msg; el.style.display = 'block';
+  showAuthError('login-error', msg);
+}
+
+async function beginAdminGate() {
+  document.getElementById('sidebar-user').textContent =
+    localStorage.getItem('askari_user') || 'admin';
+
+  // Reprise d'une session de console encore valide (rechargement de page).
+  if (token && adminConsoleToken) {
+    const r = await fetch(API + '/auth/admin/console', {
+      headers: { 'Authorization': `Bearer ${adminConsoleToken}` }
+    }).catch(() => null);
+    if (r?.ok) {
+      const data = await r.json().catch(() => null);
+      openAdminApp(data?.user);
+      return;
+    }
+    adminConsoleToken = '';
+    sessionStorage.removeItem('askari_admin_console');
+  }
+
+  clearAdminGate();
+
+  // Si le serveur n'a pas de hash configuré, autant l'expliquer clairement.
+  const status = await api('GET', '/auth/admin/status');
+  if (!token) return;  // api() a déclenché logout() sur 401
+  if (status && status.configured === false) {
+    showAuthError(
+      'gate-error',
+      "Le déverrouillage administrateur n'est pas configuré sur ce serveur " +
+      "(ADMIN_UNLOCK_HASH manquant)."
+    );
+  }
+  showScreen('gate-screen');
+  document.getElementById('gate-code')?.focus();
+}
+
+async function submitSecret() {
+  const code = document.getElementById('gate-code').value;
+  if (!code) {
+    showAuthError('gate-error', 'Saisissez la combinaison.');
+    return;
+  }
+  showAuthError('gate-error', '');
+
+  const r = await fetch(API + '/auth/admin/unlock', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({ code })
+  }).catch(() => null);
+
+  const data = r ? await r.json().catch(() => null) : null;
+  if (!r || !r.ok) {
+    if (r?.status === 401) { logout(); return; }
+    const msg = (r?.status === 503 || r?.status === 429)
+      ? (data?.detail || 'Réessayez plus tard.')
+      : 'Combinaison invalide.';
+    showAuthError('gate-error', msg);
+    return;
+  }
+
+  adminChallenge = data.challenge || '';
+  mfaSetupSecret = data.secret || '';
+
+  const setupBox = document.getElementById('mfa-setup');
+  const subtitle = document.getElementById('mfa-subtitle');
+  if (data.mfa_setup_required) {
+    setupBox.style.display = 'block';
+    subtitle.textContent = 'Premier enrôlement';
+    document.getElementById('mfa-secret').textContent = mfaSetupSecret;
+    const uri = document.getElementById('mfa-uri');
+    uri.href = data.otpauth_url || '#';
+    uri.textContent = data.otpauth_url || '—';
+  } else {
+    setupBox.style.display = 'none';
+    subtitle.textContent = 'Code à 6 chiffres';
+  }
+
+  showAuthError('mfa-error', '');
+  showScreen('mfa-screen');
+  const input = document.getElementById('mfa-code');
+  input.value = '';
+  input.focus();
+}
+
+async function submitMfa() {
+  const code = document.getElementById('mfa-code').value.replace(/\s/g, '');
+  if (code.length !== 6 || !/^\d{6}$/.test(code)) {
+    showAuthError('mfa-error', 'Saisissez le code à 6 chiffres.');
+    return;
+  }
+  if (!adminChallenge) {
+    showAuthError('mfa-error', 'Session expirée. Recommencez.');
+    backToGate();
+    return;
+  }
+  showAuthError('mfa-error', '');
+
+  const r = await fetch(API + '/auth/admin/mfa', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ challenge: adminChallenge, code })
+  }).catch(() => null);
+
+  const data = r ? await r.json().catch(() => null) : null;
+  if (!r || !r.ok) {
+    if (r?.status === 429) {
+      showAuthError('mfa-error', data?.detail || 'Trop de tentatives.');
+      return;
+    }
+    showAuthError('mfa-error', 'Code invalide ou expiré.');
+    return;
+  }
+
+  adminConsoleToken = data.console_token || '';
+  sessionStorage.setItem('askari_admin_console', adminConsoleToken);
+  openAdminApp(data.user);
+}
+
+function backToGate() {
+  adminChallenge = '';
+  mfaSetupSecret = '';
+  document.getElementById('mfa-code').value = '';
+  showAuthError('mfa-error', '');
+  showScreen('gate-screen');
+  document.getElementById('gate-code')?.focus();
+}
+
+function copyMfaSecret() {
+  if (!mfaSetupSecret) return;
+  navigator.clipboard?.writeText(mfaSetupSecret).then(
+    () => toast('Secret copié', 'info'),
+    () => toast('Copie impossible — recopiez le secret', 'error')
+  );
+}
+
+function openAdminApp(user) {
+  adminChallenge = '';
+  mfaSetupSecret = '';
+  const name = user?.username || localStorage.getItem('askari_user') || 'admin';
+  document.getElementById('sidebar-user').textContent = name;
+  localStorage.setItem('askari_user', name);
+  showScreen('app');
+  initApp();
 }
 
 function logout() {
+  clearAdminGate();
+  if (scanPollTimer) { clearInterval(scanPollTimer); scanPollTimer = null; }
+  appInitialized = false;
   token = '';
   localStorage.removeItem('askari_token');
   localStorage.removeItem('askari_user');
-  document.getElementById('app').style.display = 'none';
-  document.getElementById('login-screen').style.display = 'flex';
+  showScreen('login-screen');
+  document.getElementById('login-pass').value = '';
+  showAuthError('login-error', '');
 }
 
 // Enter key on login
 document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && document.getElementById('login-screen').style.display !== 'none') {
+  if (e.key !== 'Enter') return;
+  if (document.getElementById('login-screen').style.display !== 'none') {
     doLogin();
+  } else if (document.getElementById('gate-screen').style.display !== 'none') {
+    submitSecret();
+  } else if (document.getElementById('mfa-screen').style.display !== 'none') {
+    submitMfa();
   }
 });
 
@@ -718,7 +994,10 @@ async function initApp() {
   document.getElementById('info-api-url').textContent = API;
   document.getElementById('docs-link').href = API + '/docs';
   await loadDashboard();
-  startScanPolling();
+  if (!appInitialized) {
+    appInitialized = true;
+    startScanPolling();
+  }
 }
 
 async function loadDashboard() {
@@ -1026,7 +1305,8 @@ async function checkScanStatus() {
 }
 
 function startScanPolling() {
-  setInterval(async () => {
+  if (scanPollTimer) clearInterval(scanPollTimer);
+  scanPollTimer = setInterval(async () => {
     const r = await api('GET', '/scan/status');
     if (r?.scanning) checkScanStatus();
     else document.getElementById('scan-banner').classList.remove('active');
@@ -1092,21 +1372,25 @@ function esc(s) {
 }
 
 // ════════════════════════════════════════════════════
-//  AUTO LOGIN si token existant
+//  AUTO LOGIN si token existant — mais le panneau reste verrouillé
+//  tant que la combinaison secrète et la MFA ne sont pas validées.
 // ════════════════════════════════════════════════════
 (async () => {
-  if (token) {
-    const user = await fetch(API + '/auth/user', {
-      headers: { 'Authorization': `Bearer ${token}` }
-    }).then(r => r.ok ? r.json() : null).catch(() => null);
-    if (user) {
-      document.getElementById('sidebar-user').textContent = user.username || localStorage.getItem('askari_user') || 'admin';
-      document.getElementById('login-screen').style.display = 'none';
-      document.getElementById('app').style.display = 'flex';
-      initApp();
-      return;
-    }
+  if (!token) return;
+  const user = await fetch(API + '/auth/user', {
+    headers: { 'Authorization': `Bearer ${token}` }
+  }).then(r => r.ok ? r.json() : null).catch(() => null);
+
+  if (!user || user.role !== 'admin') {
+    // Compte `user` (ou session invalide) : rien ne s'ouvre.
+    token = '';
+    localStorage.removeItem('askari_token');
+    localStorage.removeItem('askari_user');
+    clearAdminGate();
+    return;
   }
+
+  await beginAdminGate();
 })();
 </script>
 </body>

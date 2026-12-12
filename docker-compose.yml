@@ -16,6 +16,16 @@ services:
       # NE JAMAIS écrire la valeur ici : elle est versionnée sur GitHub.
       SECRET_KEY: "${SECRET_KEY:?Definir SECRET_KEY dans .env (openssl rand -hex 32)}"
 
+      # ── Panneau d'administration web : combinaison secrète + MFA ──────────
+      # Hash PBKDF2 uniquement (jamais la combinaison en clair).
+      # Générer avec : python -m app.cli hash-unlock --generate
+      ADMIN_UNLOCK_HASH: "${ADMIN_UNLOCK_HASH:-}"
+      ADMIN_UNLOCK_MAX_ATTEMPTS: "${ADMIN_UNLOCK_MAX_ATTEMPTS:-5}"
+      ADMIN_UNLOCK_WINDOW_SECONDS: "${ADMIN_UNLOCK_WINDOW_SECONDS:-300}"
+      ADMIN_MFA_CHALLENGE_TTL_MINUTES: "${ADMIN_MFA_CHALLENGE_TTL_MINUTES:-5}"
+      ADMIN_CONSOLE_TTL_MINUTES: "${ADMIN_CONSOLE_TTL_MINUTES:-480}"
+      ADMIN_MFA_ISSUER: "${ADMIN_MFA_ISSUER:-Askaria}"
+
       # ── CORS — votre domaine (ex: "https://askaria.duckdns.org") ────────
       ALLOWED_ORIGINS: ""
 

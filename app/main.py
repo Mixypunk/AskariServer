@@ -39,6 +39,12 @@ async def lifespan(app: FastAPI):
         # En dev on continue, en prod on pourrait lever une exception
         # raise RuntimeError("SECRET_KEY non configuree")
 
+    if not settings.admin_unlock_configured:
+        logger.warning(
+            "ADMIN_UNLOCK_HASH absent : le panneau /admin restera verrouille. "
+            "Generez la combinaison avec : python -m app.cli hash-unlock --generate"
+        )
+
     logger.info("Askaria Server demarrage...")
     await asyncio.to_thread(os.makedirs, settings.CACHE_DIR, exist_ok=True)
     await init_db()
