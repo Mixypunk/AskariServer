@@ -290,16 +290,23 @@ docker compose exec askariserver python -m app.cli reset-password <username>
 Le mot de passe est demandé de façon interactive (jamais dans l'historique
 shell) et toutes les sessions du compte sont révoquées.
 
-Un admin connecté peut aussi utiliser :
+Depuis une **session de console admin** (cookie posé après la combinaison + la
+MFA, voir plus bas), on peut aussi utiliser :
 
 ```
 POST /auth/admin/reset-password
 {"username": "<username ou email>", "new_password": "..."}
 ```
 
+> Cette route refuse désormais tout simple jeton `access` (et donc l'app PC) :
+> elle répond 404 sans session de console.
+
 ### Panneau d'administration web (combinaison secrète + MFA)
 
-L'URL `/admin` reste publiquement accessible, mais le tableau de bord est
+L'administration est **exclusivement web**, via `/admin`. L'URL `/admin`
+n'affiche rien sans session de console : un visiteur non autorisé reçoit un
+**404 générique**, identique à un chemin inexistant (aucun écran de connexion
+admin n'est exposé, aucune route n'est énumérable). Le tableau de bord est
 verrouillé par **deux facteurs vérifiés côté serveur** :
 
 1. **Combinaison secrète** : elle n'est jamais stockée en clair. Le serveur ne
@@ -333,10 +340,22 @@ d'environnement du conteneur), **en conservant les guillemets simples** : les
 `$` du hash ne doivent pas être interprétés par Docker Compose. Puis
 redémarrer.
 
-Au déverrouillage, une zone « Combinaison » attend le raccourci : maintiens
-**Ctrl+Alt** enfoncés puis tape ta suite (ex. `1 4 7 6`). La combinaison est
-normalisée côté serveur (`Ctrl + Alt + 1476` = `ctrl+alt+1476`). Retour
-arrière pour corriger, Échap pour effacer.
+Pour ouvrir le panneau :
+
+1. Connecte-toi au **lecteur web** (`/`) avec un compte `admin`.
+2. Clique sur **Administration** (menu latéral ou barre du lecteur).
+3. Dans la fenêtre « Accès administrateur », une zone « Combinaison » attend le
+   raccourci : maintiens **Ctrl+Alt** enfoncés puis tape ta suite (ex. `1 4 7 6`).
+   La combinaison est normalisée côté serveur (`Ctrl + Alt + 1476` =
+   `ctrl+alt+1476`). Retour arrière pour corriger, Échap pour effacer.
+4. Saisis le code TOTP. Le serveur pose alors un cookie **HttpOnly**
+   `askaria_admin_console` (invisible pour le JavaScript) et le navigateur
+   ouvre `/admin`.
+
+Sans ce cookie, `/admin` et toutes les routes d'administration renvoient 404.
+`/static/admin.html`, `/docs` et `/openapi.json` sont volontairement
+inaccessibles pour empêcher la découverte des routes. L'application PC
+n'expose plus aucun écran d'administration.
 
 En cas de perte de l'application d'authentification, réinitialiser la MFA d'un
 admin (toutes ses sessions sont révoquées) :
@@ -345,12 +364,9 @@ admin (toutes ses sessions sont révoquées) :
 docker compose exec askariserver python -m app.cli reset-mfa <username>
 ```
 
-Le jeton de console admin délivré après la MFA expire au bout de 8 h
-(`ADMIN_CONSOLE_TTL_MINUTES`) ou à la déconnexion.
-
-Le lecteur web (`/`) applique le même verrou : l'onglet **Administration**
-n'est proposé qu'aux comptes `admin` et demande la combinaison puis la MFA
-avant d'afficher la page. Un compte `user` ne voit pas cet onglet.
+La session de console délivrée après la MFA expire au bout de 8 h
+(`ADMIN_CONSOLE_TTL_MINUTES`) ou à la déconnexion. Un compte `user` ne voit pas
+l'onglet **Administration** et, s'il tente les routes admin, reçoit 404.
 
 ### Migration de base de données
 

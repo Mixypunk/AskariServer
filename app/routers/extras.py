@@ -19,7 +19,7 @@ import bcrypt
 from ..database import (get_db, Song, Album, SongArtist, LyricsCache, PlayHistory,
                          User, Favourite, Artist, AsyncSessionLocal, Playlist, PlaylistEntry)
 from ..background import spawn
-from ..routers.auth import get_current_user, require_admin, create_token
+from ..routers.auth import get_current_user, require_admin_console, create_token
 from ..config import settings
 from ..scanner import make_hash, make_artist_hash
 
@@ -442,7 +442,7 @@ async def daily_stats(
 scan_router = APIRouter()
 
 @scan_router.post("/scan/start")
-async def start_scan(incremental: bool = False, _: User = Depends(require_admin)):
+async def start_scan(incremental: bool = False, _: User = Depends(require_admin_console)):
     from ..scanner import scanner
     spawn(scanner.scan_all(incremental=incremental), name="scan-manuel")
     return {"ok": True, "mode": "incremental" if incremental else "complet"}
@@ -453,13 +453,13 @@ async def scan_status(_: User = Depends(get_current_user)):
     return {"scanning": scanner.is_scanning, "progress": scanner.progress}
 
 @scan_router.post("/scan/lyrics")
-async def fetch_missing_lyrics(_: User = Depends(require_admin)):
+async def fetch_missing_lyrics(_: User = Depends(require_admin_console)):
     """Force le telechargement des paroles manquantes pour toute la bibliotheque"""
     spawn(_fetch_all_lyrics(), name="paroles-manquantes")
     return {"ok": True, "message": "Paroles en cours de telechargement..."}
 
 @scan_router.delete("/scan/lyrics/cache")
-async def clear_lyrics_cache(_: User = Depends(require_admin)):
+async def clear_lyrics_cache(_: User = Depends(require_admin_console)):
     """Vide le cache paroles pour forcer un nouveau telechargement"""
     async with AsyncSessionLocal() as db:
         await db.execute(LyricsCache.__table__.delete())
@@ -467,7 +467,7 @@ async def clear_lyrics_cache(_: User = Depends(require_admin)):
     return {"ok": True, "message": "Cache paroles vide"}
 
 @scan_router.delete("/scan/artists/cache")
-async def clear_artist_images_cache(_: User = Depends(require_admin)):
+async def clear_artist_images_cache(_: User = Depends(require_admin_console)):
     """Vide le cache images artistes pour forcer un re-telechargement"""
     import os, glob
     cache_dir = settings.CACHE_DIR
@@ -571,7 +571,7 @@ class UserCreate(BaseModel):
 
 @users_router.get("/users/list")
 async def list_users(db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_admin)):
+    _: User = Depends(require_admin_console)):
     result = await db.execute(select(User))
     return {"users": [
         {"id": u.id, "username": u.username, "role": u.role,
@@ -583,7 +583,7 @@ async def list_users(db: AsyncSession = Depends(get_db),
 
 @users_router.post("/users/create")
 async def create_user(body: UserCreate, db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_admin)):
+    _: User = Depends(require_admin_console)):
     count_r = await db.execute(select(func.count(User.id)))
     if (count_r.scalar() or 0) >= settings.MAX_USERS:
         raise HTTPException(400, f"Limite {settings.MAX_USERS} utilisateurs atteinte")
@@ -600,7 +600,7 @@ async def create_user(body: UserCreate, db: AsyncSession = Depends(get_db),
 
 @users_router.delete("/users/{user_id}")
 async def delete_user(user_id: int, hard_delete: bool = False, db: AsyncSession = Depends(get_db),
-    admin: User = Depends(require_admin)):
+    admin: User = Depends(require_admin_console)):
     if user_id == admin.id:
         raise HTTPException(400, "Impossible de supprimer son propre compte")
     user = await db.get(User, user_id)
@@ -628,7 +628,7 @@ async def delete_user(user_id: int, hard_delete: bool = False, db: AsyncSession 
 
 @users_router.patch("/users/{user_id}/activate")
 async def activate_user(user_id: int, db: AsyncSession = Depends(get_db),
-    admin: User = Depends(require_admin)):
+    admin: User = Depends(require_admin_console)):
     """[Admin] Réactive un utilisateur désactivé."""
     user = await db.get(User, user_id)
     if not user:
@@ -643,7 +643,7 @@ async def update_user_permissions(
     user_id: int,
     can_download: bool,
     db: AsyncSession = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin_console),
 ):
     """[Admin] Modifie les permissions d'un utilisateur (can_download)."""
     user = await db.get(User, user_id)

@@ -77,7 +77,8 @@ def main():
     print("     curl -X POST http://localhost:7777/auth/setup \\")
     print('          -H "Content-Type: application/json" \\')
     print('          -d \'{"username": "admin", "password": "motdepasse"}\'')
-    print("  4. Documentation API : http://localhost:7777/docs")
+    print("  4. Lecteur web : http://localhost:7777/")
+    print("     (administration : /admin, apres combinaison + MFA ; /docs desactive)")
     print()
 
 

@@ -29,7 +29,7 @@
   }
 
   /* ── Authentification (login / combinaison / MFA) ── */
-  #login-screen, #gate-screen, #mfa-screen {
+  #login-screen, #gate-screen, #mfa-screen, #lost-screen {
     display: flex; align-items: center; justify-content: center;
     min-height: 100vh; padding: 1rem;
   }
@@ -311,7 +311,7 @@
 <body>
 
 <!-- ── LOGIN ──────────────────────────────────────────────────── -->
-<div id="login-screen">
+<div id="login-screen" style="display:none">
   <div class="login-box">
     <div class="login-logo">
       <div class="icon">🎵</div>
@@ -399,6 +399,20 @@
     <button class="btn btn-ghost auth-alt" onclick="backToGate()">
       Retour
     </button>
+  </div>
+</div>
+
+<!-- ── 404 (session absente/expirée) ──────────────────────────── -->
+<div id="lost-screen" style="display:none">
+  <div class="login-box" style="text-align:center">
+    <div class="login-logo">
+      <div class="icon">404</div>
+      <h1>Page introuvable</h1>
+      <p>La ressource demandée n'existe pas.</p>
+    </div>
+    <a class="btn btn-ghost" href="/" style="width:100%;justify-content:center;text-decoration:none">
+      Retour au lecteur
+    </a>
   </div>
 </div>
 
@@ -503,8 +517,8 @@
                 <span class="badge badge-green">En ligne</span>
               </div>
               <div style="display:flex;justify-content:space-between">
-                <span style="color:var(--text2)">Docs API</span>
-                <a id="docs-link" href="/docs" target="_blank" style="color:var(--accent2);font-size:12px">Ouvrir →</a>
+                <span style="color:var(--text2)">Accès</span>
+                <span style="font-size:12px">Session de console</span>
               </div>
             </div>
           </div>
@@ -721,13 +735,15 @@
 //  CONFIG
 // ════════════════════════════════════════════════════
 const API = window.location.origin;
-let token = localStorage.getItem('askari_token') || '';
+// Jeton `access` du lecteur web (même origine) : nécessaire uniquement pour
+// les routes de lecture (/getall/*). L'administration passe par le cookie.
+let token = localStorage.getItem('ask_tok') || localStorage.getItem('askari_token') || '';
 let currentPage = 'dashboard';
 
 // Verrou du panneau admin : combinaison secrète + MFA.
-// Le jeton de console est volontairement en sessionStorage (oublié à la
-// fermeture de l'onglet), contrairement au jeton du lecteur.
-let adminConsoleToken = sessionStorage.getItem('askari_admin_console') || '';
+// Le jeton de console est un cookie HttpOnly posé par le serveur : il n'est
+// jamais lisible ni stocké par le JavaScript. Ces variables ne servent qu'au
+// parcours de secours (login + combinaison + MFA si le jeton access a expiré).
 let adminChallenge = '';
 let mfaSetupSecret = '';
 let appInitialized = false;
@@ -747,21 +763,31 @@ async function api(method, path, body) {
   const opts = {
     method,
     headers: { 'Content-Type': 'application/json',
-                ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-                ...(adminConsoleToken ? { 'X-Admin-Console': adminConsoleToken } : {}) },
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   };
+  // Le cookie HttpOnly de console part automatiquement (same-origin) : le
+  // panneau n'a donc aucun jeton admin à manipuler côté JavaScript.
   const r = await fetch(API + path, opts);
-  if (r.status === 401) { logout(); return null; }
+  if (r.status === 401) { sessionEnded(); return null; }
   return r.ok ? r.json() : null;
 }
 
 function showScreen(id) {
-  for (const screen of ['login-screen', 'gate-screen', 'mfa-screen', 'app']) {
+  for (const screen of ['login-screen', 'gate-screen', 'mfa-screen', 'lost-screen', 'app']) {
     document.getElementById(screen).style.display = 'none';
   }
   const el = document.getElementById(id);
-  el.style.display = (id === 'app') ? 'flex' : 'flex';
+  el.style.display = 'flex';
+}
+
+// Session de console perdue (cookie expiré ou jeton d'accès obsolète) :
+// on ne révèle jamais de détail, on affiche un écran neutre.
+function sessionEnded(msg = 'Session expirée. Reconnectez-vous.') {
+  clearAdminGate();
+  token = '';
+  showScreen('login-screen');
+  showAuthError('login-error', msg);
 }
 
 function showAuthError(id, msg) {
@@ -773,8 +799,6 @@ function showAuthError(id, msg) {
 function clearAdminGate() {
   adminChallenge = '';
   mfaSetupSecret = '';
-  adminConsoleToken = '';
-  sessionStorage.removeItem('askari_admin_console');
   const mfaCode = document.getElementById('mfa-code');
   if (mfaCode) mfaCode.value = '';
   renderMfaQr('mfa-qr', '');
@@ -932,6 +956,7 @@ async function doLogin() {
     // du déverrouillage d'une session précédente (autre admin, autre onglet).
     clearAdminGate();
     localStorage.setItem('askari_token', token);
+    localStorage.setItem('ask_tok', token);
     localStorage.setItem('askari_user', data.user?.username || username);
     document.getElementById('sidebar-user').textContent = data.user?.username || username;
     await beginAdminGate();
@@ -951,25 +976,13 @@ async function beginAdminGate() {
   document.getElementById('sidebar-user').textContent =
     localStorage.getItem('askari_user') || 'admin';
 
-  // Reprise d'une session de console encore valide (rechargement de page).
-  if (token && adminConsoleToken) {
-    const r = await fetch(API + '/auth/admin/console', {
-      headers: { 'Authorization': `Bearer ${adminConsoleToken}` }
-    }).catch(() => null);
-    if (r?.ok) {
-      const data = await r.json().catch(() => null);
-      openAdminApp(data?.user);
-      return;
-    }
-    adminConsoleToken = '';
-    sessionStorage.removeItem('askari_admin_console');
-  }
-
+  // La reprise de session passe par le cookie HttpOnly (voir le bloc
+  // d'entrée en bas de page) ; ici on ne gère que le login de secours.
   clearAdminGate();
 
   // Si le serveur n'a pas de hash configuré, autant l'expliquer clairement.
   const status = await api('GET', '/auth/admin/status');
-  if (!token) return;  // api() a déclenché logout() sur 401
+  if (!token) return;  // api() a déclenché sessionEnded() sur 401
   if (status && status.configured === false) {
     showAuthError(
       'gate-error',
@@ -1065,8 +1078,8 @@ async function submitMfa() {
     return;
   }
 
-  adminConsoleToken = data.console_token || '';
-  sessionStorage.setItem('askari_admin_console', adminConsoleToken);
+  // Le jeton de console est posé par le serveur en cookie HttpOnly :
+  // il n'est jamais stocké ni lisible par le JavaScript de la page.
   openAdminApp(data.user);
 }
 
@@ -1124,16 +1137,19 @@ function openAdminApp(user) {
   initApp();
 }
 
-function logout() {
+async function logout() {
   clearAdminGate();
   if (scanPollTimer) { clearInterval(scanPollTimer); scanPollTimer = null; }
   appInitialized = false;
+  // Le cookie de console est HttpOnly : seul le serveur peut l'effacer.
+  // On attend la réponse avant de quitter la page (sinon la requête est
+  // annulée par la navigation et le cookie survivrait à la déconnexion).
+  await fetch(API + '/auth/admin/lock', { method: 'POST' }).catch(() => {});
   token = '';
   localStorage.removeItem('askari_token');
+  localStorage.removeItem('ask_tok');
   localStorage.removeItem('askari_user');
-  showScreen('login-screen');
-  document.getElementById('login-pass').value = '';
-  showAuthError('login-error', '');
+  window.location.href = '/';
 }
 
 // Enter key on login
@@ -1153,7 +1169,6 @@ document.addEventListener('keydown', e => {
 // ════════════════════════════════════════════════════
 async function initApp() {
   document.getElementById('info-api-url').textContent = API;
-  document.getElementById('docs-link').href = API + '/docs';
   await loadDashboard();
   if (!appInitialized) {
     appInitialized = true;
@@ -1533,25 +1548,18 @@ function esc(s) {
 }
 
 // ════════════════════════════════════════════════════
-//  AUTO LOGIN si token existant — mais le panneau reste verrouillé
-//  tant que la combinaison secrète et la MFA ne sont pas validées.
+//  ENTRÉE : la page n'est servie par /admin qu'avec un cookie de console
+//  valide. On revérifie ce cookie (reprise de session) avant d'afficher
+//  quoi que ce soit ; sinon on montre un 404 neutre, jamais un login.
 // ════════════════════════════════════════════════════
 (async () => {
-  if (!token) return;
-  const user = await fetch(API + '/auth/user', {
-    headers: { 'Authorization': `Bearer ${token}` }
-  }).then(r => r.ok ? r.json() : null).catch(() => null);
-
-  if (!user || user.role !== 'admin') {
-    // Compte `user` (ou session invalide) : rien ne s'ouvre.
-    token = '';
-    localStorage.removeItem('askari_token');
-    localStorage.removeItem('askari_user');
-    clearAdminGate();
+  const r = await fetch(API + '/auth/admin/console').catch(() => null);
+  if (!r || !r.ok) {
+    showScreen('lost-screen');
     return;
   }
-
-  await beginAdminGate();
+  const data = await r.json().catch(() => null);
+  openAdminApp(data?.user);
 })();
 </script>
 </body>

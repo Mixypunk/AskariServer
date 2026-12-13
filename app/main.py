@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Depends, Request
+from fastapi import FastAPI, Depends, Request, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,8 +41,9 @@ async def lifespan(app: FastAPI):
 
     if not settings.admin_unlock_configured:
         logger.warning(
-            "ADMIN_UNLOCK_HASH absent : le panneau /admin restera verrouille. "
-            "Generez la combinaison avec : python -m app.cli hash-unlock --generate"
+            "ADMIN_UNLOCK_HASH absent : le deverrouillage administrateur restera "
+            "impossible (/admin renverra 404). Generez la combinaison avec : "
+            "python -m app.cli hash-unlock --generate"
         )
 
     logger.info("Askaria Server demarrage...")
@@ -64,6 +65,12 @@ app = FastAPI(
     version="1.1.0",
     description="Serveur de streaming musical personnel",
     lifespan=lifespan,
+    # Documentation interactive désactivée : /docs et /openapi.json exposaient
+    # la liste complète des routes (dont celles d'administration), ce qui
+    # annulait le 404 générique. Aucune surface d'énumération ne doit rester.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 # ── CORS ───────────────────────────────────────────────────────────────────────
@@ -86,6 +93,23 @@ else:
         allow_headers=["*"],
     )
 
+# ── Protection du panneau admin ────────────────────────────────────────────────
+class _AdminHiddenStaticFiles(StaticFiles):
+    """Montage statique qui refuse de servir `admin.html` directement.
+
+    Le panneau vit dans `app/static` ; sans ce garde-fou, n'importe qui
+    pourrait le lire via `/static/admin.html` et découvrir les routes
+    d'administration. La seule voie d'accès reste `GET /admin`, protégée par
+    le cookie de console. Starlette normalise déjà `./`, `..` et les octets
+    encodés avant d'appeler `get_response`, d'où le contrôle sur `path`.
+    """
+
+    async def get_response(self, path: str, scope):
+        if "admin.html" in path.lower().replace("\\", "/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        return await super().get_response(path, scope)
+
+
 # ── Routes publiques (avant les routers — pas d'auth requise) ──────────────────
 @app.get("/health", tags=["System"])
 async def health():
@@ -96,7 +120,7 @@ async def ping():
     return "pong"
 
 # ── Routers ───────────────────────────────────────────────────────────────────
-from .routers.auth    import router as auth_router
+from .routers.auth    import router as auth_router, require_admin_console
 from .routers.library import (songs_router, albums_router, artists_router,
                                search_router, playlists_router)
 from .routers.extras  import (lyrics_router, stats_router, scan_router,
@@ -145,12 +169,20 @@ async def stream_compat(
 # ── Fichiers statiques ────────────────────────────────────────────────────────
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 if os.path.exists(static_dir):
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    app.mount(
+        "/static",
+        _AdminHiddenStaticFiles(directory=static_dir),
+        name="static",
+    )
 
 @app.get("/admin", include_in_schema=False)
-async def admin_ui():
+async def admin_ui(_: User = Depends(require_admin_console)):
+    # Sans cookie de console valide, la route est indiscernable d'un chemin
+    # inexistant : réponse 404 générique (aucun écran de connexion exposé).
     p = os.path.join(static_dir, "admin.html")
-    return FileResponse(p) if os.path.exists(p) else JSONResponse({"error": "introuvable"}, status_code=404)
+    if not os.path.exists(p):
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(p, headers={"Cache-Control": "no-store"})
 
 @app.get("/", include_in_schema=False)
 async def web_player():

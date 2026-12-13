@@ -559,25 +559,6 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
     <div id="recently-played-list" style="max-width:680px"></div>
   </div>
 
-
-  <!-- ADMIN -->
-  <div class="page" id="p-admin">
-    <div class="ph"><h1>Administration</h1></div>
-    <div class="sec"><h2>Bibliothèque</h2></div>
-    <div class="abtnrow">
-      <button class="bout" onclick="doScan(false)"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-6.219-8.56"/></svg>Scanner tout</button>
-      <button class="bout" onclick="doScan(true)">Scan incrémental</button>
-      <button class="bout" onclick="fetchLyrics()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 00-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0020 4.77 5.07 5.07 0 0019.91 1S18.73.65 16 2.48a13.38 13.38 0 00-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 005 4.77a5.44 5.44 0 00-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 009 18.13V22"/></svg>Paroles manquantes</button>
-      <button class="bout bdanger" onclick="clearArtCache()">Re-télécharger images artistes</button>
-    </div>
-    <div id="scanst" style="font-size:12px;color:var(--t2);min-height:16px;margin-bottom:20px;"></div>
-    <div class="sec"><h2>Utilisateurs</h2></div>
-    <div id="ausers"></div>
-    <button class="bout" style="margin-bottom:22px" onclick="openNewUser()"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Nouvel utilisateur</button>
-    <div class="sec"><h2>Last.fm</h2></div>
-    <div id="alfm" style="font-size:12.5px;color:var(--t2);margin-bottom:5px;"></div>
-    <p style="font-size:11px;color:var(--t3)">Config : LASTFM_API_KEY · LASTFM_API_SECRET · LASTFM_USERNAME · LASTFM_PASSWORD_HASH</p>
-  </div>
 </div><!-- /cnt -->
 </div><!-- /shell -->
 
@@ -651,17 +632,6 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
     <button class="mbtn s" style="width:100%" onclick="closeAplM()">Annuler</button>
   </div>
 </div>
-<!-- USER MODAL -->
-<div class="modal" id="usrm">
-  <div class="mbox">
-    <div class="mtit">Nouvel utilisateur</div>
-    <input type="text" class="minp" id="nusr" placeholder="Nom d'utilisateur">
-    <input type="password" class="minp" id="npwd" placeholder="Mot de passe">
-    <select class="minp" id="nrole"><option value="user">Utilisateur</option><option value="admin">Admin</option></select>
-    <div class="macts"><button class="mbtn s" onclick="document.getElementById('usrm').classList.remove('on')">Annuler</button><button class="mbtn p" onclick="createUser()">Créer</button></div>
-  </div>
-</div>
-
 <!-- ADMIN GATE MODAL (combinaison secrète + MFA) -->
 <div class="modal" id="admingate">
   <div class="mbox">
@@ -741,12 +711,10 @@ let hist = [], plmode = 'new', plid = null, aplQ = null;
 const aud = document.getElementById('aud');
 
 // Verrou du panneau admin : combinaison secrète + MFA.
-// Le jeton de console vit en sessionStorage (oublié à la fermeture de l'onglet).
-let adminConsole = sessionStorage.getItem('askari_admin_console') || '';
-let adminUnlocked = false;       // déverrouillé dans cette page
+// Après validation, le serveur pose un cookie HttpOnly et le lecteur ouvre
+// simplement /admin ; aucun jeton admin ne transite par le JavaScript.
 let adminChallenge = '';         // challenge MFA en cours
 let agSetupSecret = '';          // secret affiché au premier enrôlement
-let agPending = null;            // action à exécuter après déverrouillage
 
 // ── API ────────────────────────────────────────────────────────────
 async function api(path, opts = {}) {
@@ -755,7 +723,6 @@ async function api(path, opts = {}) {
     headers: {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer ' + tok,
-      ...(adminConsole ? { 'X-Admin-Console': adminConsole } : {}),
       ...(opts.headers || {})
     }
   });
@@ -806,6 +773,8 @@ async function doLogin() {
 
 function doLogout() {
   localStorage.removeItem('ask_tok'); tok = null;
+  // Ferme aussi la session de console (cookie HttpOnly côté serveur).
+  fetch('/auth/admin/lock', { method: 'POST' }).catch(() => {});
   resetAdminGate();
   document.getElementById('login').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
@@ -853,7 +822,7 @@ function showPage(name, push = true) {
   document.getElementById('ni-' + name)?.classList.add('on');
   if (push) hist.push(name);
   document.getElementById('cnt').scrollTop = 0;
-  const fn = { songs: renderSongs, albums: renderAlbums, artists: renderArtists, favs: renderFavs, pls: renderPls, admin: loadAdmin, profile: loadProfile, recent: loadRecentlyPlayed, pubpls: renderPubPls, genres: renderGenres, decades: renderDecades };
+  const fn = { songs: renderSongs, albums: renderAlbums, artists: renderArtists, favs: renderFavs, pls: renderPls, profile: loadProfile, recent: loadRecentlyPlayed, pubpls: renderPubPls, genres: renderGenres, decades: renderDecades };
   fn[name]?.();
   if (name === 'search') setTimeout(() => document.getElementById('sinp')?.focus(), 80);
 }
@@ -957,20 +926,11 @@ const agCapture = initComboCapture(
 );
 
 // ── ADMIN GATE (combinaison + MFA) ─────────────────────────────────
-async function openAdminPanel(push) {
-  if (adminUnlocked) { showPage('admin', push); return; }
+async function openAdminPanel() {
+  // Cookie de console encore valide ? On va directement au panneau dédié.
+  const r = await fetch('/auth/admin/console').catch(() => null);
+  if (r?.ok) { window.location.href = '/admin'; return; }
 
-  // Reprise d'une session de console encore valide.
-  if (adminConsole) {
-    const r = await fetch('/auth/admin/console', {
-      headers: { 'Authorization': 'Bearer ' + adminConsole }
-    }).catch(() => null);
-    if (r?.ok) { adminUnlocked = true; showPage('admin', push); return; }
-    adminConsole = '';
-    sessionStorage.removeItem('askari_admin_console');
-  }
-
-  agPending = () => showPage('admin', push);
   showAdminGateStep('secret');
   document.getElementById('admingate').classList.add('on');
   setTimeout(() => document.getElementById('ag-capture')?.focus(), 80);
@@ -990,7 +950,6 @@ function setAgError(id, msg) {
 }
 
 function closeAdminGate() {
-  agPending = null;
   adminChallenge = '';
   agSetupSecret = '';
   document.getElementById('admingate').classList.remove('on');
@@ -998,11 +957,8 @@ function closeAdminGate() {
 }
 
 function resetAdminGate() {
-  adminUnlocked = false;
   adminChallenge = '';
   agSetupSecret = '';
-  adminConsole = '';
-  sessionStorage.removeItem('askari_admin_console');
   agCapture?.reset();
   renderMfaQr('ag-mfa-qr', '');
   const m = document.getElementById('ag-mfa-code');
@@ -1114,14 +1070,12 @@ async function submitAdminMfa() {
     return;
   }
 
-  adminConsole = data.console_token || '';
-  sessionStorage.setItem('askari_admin_console', adminConsole);
-  adminUnlocked = true;
+  // La MFA a posé le cookie HttpOnly : on ouvre le panneau /admin.
+  // Aucun jeton n'est conservé dans le navigateur côté JavaScript.
   adminChallenge = '';
   agSetupSecret = '';
   document.getElementById('admingate').classList.remove('on');
-  const pending = agPending; agPending = null;
-  if (pending) pending();
+  window.location.href = '/admin';
 }
 
 // ── HOME ───────────────────────────────────────────────────────────
@@ -1721,86 +1675,6 @@ function closeLyrics() {
   lyOpen = false;
   document.getElementById('lyov').classList.remove('on');
   document.getElementById('plyr').classList.remove('on');
-}
-
-// ── ADMIN ──────────────────────────────────────────────────────────
-let scanPoll = null;
-async function loadAdmin() {
-  const [u, lf] = await Promise.all([api('/users/list'), api('/lastfm/status')]);
-  document.getElementById('alfm').textContent = lf?.enabled ? `Connecté : ${lf.username}` : 'Non configuré';
-  document.getElementById('ausers').innerHTML = (u?.users || []).map(x => `
-    <div class="au">
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:500">${esc(x.username)}
-          <span style="font-size:10px;color:var(--ac);background:var(--ac3);padding:2px 8px;border-radius:20px;margin-left:7px">${x.role}</span>
-        </div>
-        <div style="font-size:11px;color:var(--t2);margin-top:3px;display:flex;gap:10px">
-          <span>${x.is_active ? '🟢 Actif' : '🔴 Désactivé'}</span>
-          <span>${x.can_download ? '⬇️ DL ✓' : '🚫 DL ✗'}</span>
-        </div>
-      </div>
-      ${x.role !== 'admin' ? `<div style="display:flex;gap:7px;flex-shrink:0">
-        <button class="audel" style="border-color:rgba(255,255,255,.15);color:var(--t2)" onclick="toggleDownload(${x.id},'${esc(x.username)}',${x.can_download})">${x.can_download ? 'Bloquer DL' : 'Autoriser DL'}</button>
-        <button class="audel" onclick="delUser(${x.id},'${esc(x.username)}')">⚙️ Gérer</button>
-      </div>` : ''}
-    </div>`).join('');
-}
-async function doScan(inc) {
-  await post(`/scan/start?incremental=${inc}`, {});
-  document.getElementById('scanst').textContent = 'Scan en cours…';
-  clearInterval(scanPoll);
-  scanPoll = setInterval(async () => {
-    const d = await api('/scan/status'); if (!d) return;
-    if (d.scanning) {
-      const p = d.progress;
-      let pct = 0; if (p.total > 0) pct = Math.round((p.done / p.total) * 100);
-      document.getElementById('scanst').innerHTML = `
-        <div style="margin-bottom:6px">${p.done} / ${p.total} ${p.current ? '— ' + esc(p.current) : ''} <b>${pct}%</b></div>
-        <div style="width:100%;max-width:500px;height:6px;background:var(--bg4);border-radius:3px;overflow:hidden">
-          <div style="height:100%;background:var(--ac);width:${pct}%;transition:width .2s"></div>
-        </div>
-      `;
-    } else {
-      document.getElementById('scanst').textContent = '✓ Scan terminé'; clearInterval(scanPoll); await loadLib();
-    }
-  }, 1500);
-}
-async function fetchLyrics() { await post('/scan/lyrics', {}); toast('Téléchargement des paroles lancé…'); }
-async function clearArtCache() {
-  if (!confirm('Re-télécharger toutes les images artistes depuis Deezer ?')) return;
-  const r = await fetch('/scan/artists/cache', { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + tok } });
-  const d = await r.json(); toast(d.message || 'Cache vidé');
-}
-function openNewUser() {
-  document.getElementById('nusr').value = ''; document.getElementById('npwd').value = '';
-  document.getElementById('usrm').classList.add('on');
-}
-async function createUser() {
-  const u = document.getElementById('nusr').value.trim(), p = document.getElementById('npwd').value, r = document.getElementById('nrole').value;
-  if (!u || !p) return;
-  const res = await post('/users/create', { username: u, password: p, role: r });
-  if (res?.ok) { document.getElementById('usrm').classList.remove('on'); toast('Utilisateur créé !'); loadAdmin(); }
-}
-async function toggleDownload(id, name, current) {
-  const newVal = !current;
-  const r = await fetch(`/users/${id}/permissions?can_download=${newVal}`, {
-    method: 'PATCH', headers: { 'Authorization': 'Bearer ' + tok }
-  });
-  if (r.ok) {
-    toast(newVal ? `Téléchargement autorisé pour ${name}` : `Téléchargement bloqué pour ${name}`);
-    loadAdmin();
-  } else {
-    toast('Erreur lors de la modification');
-  }
-}
-async function delUser(id, name) {
-  const choice = prompt(`Gestion de "${name}"\n\n[1] Désactiver (ne peut plus se connecter, reste en BDD)\n[2] Supprimer définitivement (efface historique, playlists, favoris)\n\nTapez 1 ou 2 :`, "");
-  if (choice !== '1' && choice !== '2') return;
-  const hardDelete = choice === '2';
-  if (hardDelete && !confirm(`ATTENTION : Supprimer définitivement "${name}" ? Cette action est irréversible.`)) return;
-  await fetch(`/users/${id}?hard_delete=${hardDelete}`, { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + tok } });
-  toast(hardDelete ? 'Utilisateur supprimé définitivement' : 'Utilisateur désactivé');
-  loadAdmin();
 }
 
 // ── HELPERS ────────────────────────────────────────────────────────

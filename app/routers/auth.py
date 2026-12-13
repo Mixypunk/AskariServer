@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update, or_
@@ -192,10 +192,111 @@ async def get_stream_user(
     return await _resolve_user(credentials, token, db, ("access", "stream"))
 
 
-async def require_admin(user: User = Depends(get_current_user)) -> User:
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Acces admin requis")
+# ── Administration : jeton de console uniquement ──────────────────────────────
+# Toutes les routes d'administration exigent le jeton court délivré après la
+# combinaison secrète + la MFA. Un jeton `access` classique (app PC, mobile…)
+# ne suffit plus. Tout échec renvoie un **404 générique** : impossible de
+# distinguer une route admin d'un chemin inexistant (pas d'énumération).
+ADMIN_CONSOLE_COOKIE = "askaria_admin_console"
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="Not Found")
+
+
+def _extract_console_token(request: Request) -> str:
+    # Ordre volontaire :
+    #   1) en-tête explicite (clients API / scripts) ;
+    #   2) cookie HttpOnly posé après la MFA (panneau web) ;
+    #   3) Bearer en dernier recours (jamais un jeton `access` : il ne passe
+    #      pas la validation `type=admin_console`).
+    raw = (request.headers.get("X-Admin-Console") or "").strip()
+    if raw:
+        return raw
+    cookie = (request.cookies.get(ADMIN_CONSOLE_COOKIE) or "").strip()
+    if cookie:
+        return cookie
+    authz = request.headers.get("Authorization", "")
+    if authz.lower().startswith("bearer "):
+        return authz[7:].strip()
+    return ""
+
+
+async def validate_console_token(raw_token: str, db: AsyncSession) -> Optional[User]:
+    """Valide un jeton de console admin. Renvoie None au moindre échec."""
+    if not raw_token:
+        return None
+    try:
+        payload = jwt.decode(raw_token, settings.SECRET_KEY, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        return None
+    if payload.get("type") != "admin_console":
+        return None
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    user = await db.get(User, user_id)
+    if not user or not user.is_active or user.role != "admin":
+        return None
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        return None
     return user
+
+
+async def require_admin_console(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    user = await validate_console_token(_extract_console_token(request), db)
+    if not user:
+        raise _not_found()
+    return user
+
+
+async def _admin_gate_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    token: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Admet un jeton `access` d'admin pour le déverrouillage, sinon 404."""
+    try:
+        user = await _resolve_user(credentials, token, db, ("access",))
+    except HTTPException:
+        raise _not_found()
+    if user.role != "admin":
+        raise _not_found()
+    return user
+
+
+def _is_https(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    if settings.TRUST_PROXY_HEADERS:
+        proto = request.headers.get("x-forwarded-proto", "")
+        return proto.split(",")[0].strip().lower() == "https"
+    return False
+
+
+def _set_console_cookie(response: Response, request: Request, token: str) -> None:
+    """Pose le jeton de console en cookie HttpOnly (invisible pour le JS).
+
+    `SameSite=Strict` empêche un site tiers de déclencher des actions admin
+    (CSRF) ; `Secure` est ajouté dès que la requête est en HTTPS.
+    """
+    response.set_cookie(
+        key=ADMIN_CONSOLE_COOKIE,
+        value=token,
+        max_age=settings.ADMIN_CONSOLE_TTL_MINUTES * 60,
+        httponly=True,
+        samesite="strict",
+        secure=_is_https(request),
+        path="/",
+    )
+
+
+def _clear_console_cookie(response: Response) -> None:
+    response.delete_cookie(ADMIN_CONSOLE_COOKIE, path="/")
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
@@ -282,12 +383,13 @@ async def list_users_public(
 #   1. L'utilisateur se connecte normalement (JWT `access`).
 #   2. POST /auth/admin/unlock avec la combinaison secrète.
 #      • compte non-admin → 404 (aucune information, aucun effet) ;
-#      • combinaison fausse → 403 générique, rate-limité ;
+#      • combinaison fausse → 404 générique, rate-limité ;
 #      • combinaison correcte → challenge MFA (5 min).
 #        - si la MFA n'est pas encore configurée, le secret TOTP à scanner est
 #          renvoyé une seule fois (enrôlement) ;
 #   3. POST /auth/admin/mfa avec le challenge + le code à 6 chiffres.
-#      → jeton de console admin (8 h par défaut), distinct de l'access token.
+#      → jeton de console admin (8 h) posé en cookie HttpOnly, jamais renvoyé
+#        au JavaScript ; il est distinct du jeton `access`.
 #
 # La combinaison n'est jamais stockée en clair : seul son hash PBKDF2 figure
 # dans `ADMIN_UNLOCK_HASH` (voir app/admin_security.py et la CLI).
@@ -303,7 +405,7 @@ class AdminMfaRequest(BaseModel):
 
 def _admin_mfa_error() -> HTTPException:
     """Réponse volontairement générique (pas d'énumération / d'oracle)."""
-    return HTTPException(status_code=401, detail="Code MFA invalide ou expiré.")
+    return _not_found()
 
 
 async def _check_admin_mfa_rate(db: AsyncSession, user_id: int) -> None:
@@ -317,10 +419,8 @@ async def _check_admin_mfa_rate(db: AsyncSession, user_id: int) -> None:
 
 
 @router.get("/admin/status")
-async def admin_gate_status(user: User = Depends(get_current_user)):
-    """État du verrou admin — réservé aux admins (404 pour les autres)."""
-    if user.role != "admin":
-        raise HTTPException(status_code=404, detail="Non trouve")
+async def admin_gate_status(user: User = Depends(_admin_gate_user)):
+    """État du verrou admin — 404 pour tout compte non-admin."""
     return {
         "configured": settings.admin_unlock_configured,
         "mfa_enabled": bool(user.mfa_enabled),
@@ -331,14 +431,13 @@ async def admin_gate_status(user: User = Depends(get_current_user)):
 async def admin_unlock(
     req: AdminUnlockRequest,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_admin_gate_user),
 ):
-    """Vérifie la combinaison secrète, puis prépare le challenge MFA."""
-    # Un compte non-admin ne doit rien déclencher : même réponse qu'une route
-    # inexistante, et surtout aucune génération de secret MFA.
-    if user.role != "admin":
-        raise HTTPException(status_code=404, detail="Non trouve")
+    """Vérifie la combinaison secrète, puis prépare le challenge MFA.
 
+    Un compte non-admin est arrêté par `_admin_gate_user` (404) avant même
+    d'atteindre cette fonction : aucun secret MFA n'est généré pour lui.
+    """
     if not settings.admin_unlock_configured:
         raise HTTPException(
             status_code=503,
@@ -357,7 +456,9 @@ async def admin_unlock(
     )
 
     if not verify_unlock_code(req.code or ""):
-        raise HTTPException(status_code=403, detail="Combinaison invalide.")
+        # 404 et non 403 : on ne confirme jamais qu'une combinaison est
+        # « proche » ou que la route existe réellement.
+        raise _not_found()
 
     # Succès : le compteur de combinaison est remis à zéro.
     await reset_rate_limit(db, f"admin-unlock:{user.id}")
@@ -417,10 +518,21 @@ async def admin_unlock(
 @router.post("/admin/mfa")
 async def admin_mfa(
     req: AdminMfaRequest,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    """Valide le code TOTP et délivre le jeton de console admin."""
-    payload = decode_token(req.challenge or "")
+    """Valide le code TOTP et ouvre la session de console admin.
+
+    Le jeton n'est pas renvoyé au JavaScript : il est posé en cookie
+    HttpOnly, ce qui interdit son vol par une faille XSS côté page.
+    """
+    # `decode_token` lève 401 sur un challenge expiré/invalide : on le
+    # convertit en 404 générique pour ne jamais révéler l'existence de la route.
+    try:
+        payload = decode_token(req.challenge or "")
+    except HTTPException:
+        raise _admin_mfa_error()
     if payload.get("type") != "admin_mfa":
         raise _admin_mfa_error()
 
@@ -465,8 +577,9 @@ async def admin_mfa(
         settings.ADMIN_CONSOLE_TTL_MINUTES,
         {"scope": "admin_console"},
     )
+    _set_console_cookie(response, request, console_token)
     return {
-        "console_token": console_token,
+        "ok": True,
         "expires_in": settings.ADMIN_CONSOLE_TTL_MINUTES * 60,
         "user": {
             "id": user.id,
@@ -478,27 +591,20 @@ async def admin_mfa(
 
 @router.get("/admin/console")
 async def admin_console_info(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    db: AsyncSession = Depends(get_db),
+    request: Request,
+    user: User = Depends(require_admin_console),
 ):
-    """Vérifie la validité du jeton de console admin (reprise de session)."""
-    if credentials is None:
-        raise HTTPException(status_code=401, detail="Non authentifie")
-
-    payload = decode_token(credentials.credentials)
-    if payload.get("type") != "admin_console":
-        raise HTTPException(status_code=401, detail="Token de console invalide")
-
+    """Vérifie la session de console (cookie) et la prolonge visuellement."""
+    payload: dict = {}
     try:
-        user_id = int(payload["sub"])
-    except (KeyError, TypeError, ValueError):
-        raise HTTPException(status_code=401, detail="Token de console invalide")
-
-    user = await db.get(User, user_id)
-    if not user or not user.is_active or user.role != "admin":
-        raise HTTPException(status_code=401, detail="Token de console invalide")
-    if int(payload.get("ver", 0)) != int(user.token_version or 0):
-        raise HTTPException(status_code=401, detail="Session expirée")
+        payload = jwt.decode(
+            _extract_console_token(request),
+            settings.SECRET_KEY,
+            algorithms=["HS256"],
+        )
+    except jwt.InvalidTokenError:
+        # `require_admin_console` a déjà validé le jeton : cas théorique.
+        pass
 
     return {
         "ok": True,
@@ -513,9 +619,16 @@ async def admin_console_info(
     }
 
 
+@router.post("/admin/lock")
+async def admin_lock(response: Response):
+    """Ferme la session de console en effaçant le cookie HttpOnly."""
+    _clear_console_cookie(response)
+    return {"ok": True}
+
+
 @router.get("/users/no-email")
 async def list_users_without_email(
-    user: User = Depends(require_admin),
+    user: User = Depends(require_admin_console),
     db: AsyncSession = Depends(get_db)
 ):
     """[Admin] Liste les utilisateurs sans email — suivi de la migration."""
@@ -797,7 +910,7 @@ async def reset_password_with_code(
 async def admin_reset_password(
     req: AdminResetPasswordRequest,
     db: AsyncSession = Depends(get_db),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin_console),
 ):
     """[Admin] Réinitialise le mot de passe d'un utilisateur (secours).
 
