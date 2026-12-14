@@ -371,7 +371,7 @@ async def listening_heatmap(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Distribution des écoutes par heure de la journée (0-23)."""
+    """Distribution des écoutes par heure (0-23) et par jour (90 derniers jours)."""
     result = await db.execute(
         select(
             func.extract("hour", PlayHistory.played_at).label("hour"),
@@ -384,7 +384,34 @@ async def listening_heatmap(
     rows = result.all()
     # Remplir les 24h avec 0 si pas de données
     counts = {int(r.hour): r.plays for r in rows}
-    return {"hours": [{"hour": h, "plays": counts.get(h, 0)} for h in range(24)]}
+
+    # La heatmap du lecteur web attend un comptage par date. On l'ajoute ici
+    # (sans retirer `hours`, utilisé par les autres clients).
+    daily = await db.execute(
+        select(
+            func.date(PlayHistory.played_at).label("day"),
+            func.count(PlayHistory.id).label("plays"),
+        )
+        .where(PlayHistory.user_id == user.id)
+        .group_by("day")
+    )
+    day_counts = {
+        str(r.day)[:10]: int(r.plays)
+        for r in daily.all()
+        if r.day is not None
+    }
+    from datetime import timedelta, date
+    today = datetime.utcnow().date()
+    days = []
+    for i in range(89, -1, -1):
+        d = today - timedelta(days=i)
+        key = d.isoformat()
+        days.append({"date": key, "plays": day_counts.get(key, 0)})
+
+    return {
+        "hours": [{"hour": h, "plays": counts.get(h, 0)} for h in range(24)],
+        "days": days,
+    }
 
 
 @stats_router.get("/stats/genres")

@@ -174,7 +174,9 @@ async def _stream_file(request: Request, filepath: str) -> Response:
                 "Content-Range": f"bytes {start}-{end}/{file_size}",
                 "Accept-Ranges": "bytes",
                 "Content-Length": str(length),
-                "Cache-Control": "public, max-age=3600",
+                # Réponse authentifiée (jeton dans l'URL) : jamais de cache
+                # partagé, sous peine de fuite du média entre utilisateurs.
+                "Cache-Control": "private, max-age=3600",
             },
         )
     else:
@@ -189,26 +191,68 @@ async def _stream_file(request: Request, filepath: str) -> Response:
             headers={
                 "Accept-Ranges": "bytes",
                 "Content-Length": str(file_size),
-                "Cache-Control": "public, max-age=3600",
+                "Cache-Control": "private, max-age=3600",
             },
         )
 
 
 async def _stream_transcoded(request: Request, song: Song, preset: dict) -> StreamingResponse:
+    """Transcode à la volée, avec un vrai support des requêtes `Range`.
+
+    Le débit étant constant (mp3 CBR), la taille totale est estimée à partir
+    de la durée : c'est suffisant pour que le navigateur puisse seeker, et le
+    ffmpeg est relancé avec `-ss` pour démarrer au bon endroit. On renvoie
+    donc un vrai `206 Partial Content` au lieu d'annoncer `Accept-Ranges`
+    sans jamais l'honorer.
+    """
+    bitrate_bps = int(str(preset["bitrate"]).rstrip("kK")) * 1000
+    bytes_per_sec = bitrate_bps / 8
+    duration = float(song.duration or 0)
+    total = int(duration * bytes_per_sec) if duration > 0 else 0
+
+    start, end, partial = 0, None, False
+    range_header = request.headers.get("range")
+    if range_header and total > 0 and "bytes=" in range_header:
+        raw = range_header.replace("bytes=", "").split(",")[0].strip()
+        first, _, last = raw.partition("-")
+        try:
+            if first == "" and last:
+                start = max(total - int(last), 0)
+            else:
+                start = int(first or 0)
+            if last:
+                end = min(int(last), total - 1)
+            if start >= total:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{total}"},
+                )
+            if end is None:
+                end = total - 1
+            if end < start:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{total}"},
+                )
+            partial = True
+        except (ValueError, IndexError):
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{total}"},
+            )
+
     cmd = [
         settings.FFMPEG_PATH, "-i", song.filepath,
         "-vn", "-acodec", preset["codec"],
         "-ab", preset["bitrate"], "-f", preset["ext"],
         "-loglevel", "error", "pipe:1",
     ]
-    range_header = request.headers.get("range")
-    if range_header and "bytes=" in range_header:
-        parts = range_header.replace("bytes=", "").split("-")
-        start_bytes = int(parts[0]) if parts[0] else 0
-        if start_bytes > 0:
-            estimated_bitrate = int(preset["bitrate"].replace("k", "")) * 1000 / 8
-            seek_seconds = start_bytes / estimated_bitrate
-            cmd = [settings.FFMPEG_PATH, "-ss", str(seek_seconds)] + cmd[1:]
+    seek_seconds = start / bytes_per_sec if start and bytes_per_sec else 0
+    if seek_seconds > 0:
+        # `-ss` avant `-i` = seek rapide sur l'entrée.
+        cmd = [settings.FFMPEG_PATH, "-ss", f"{seek_seconds:.3f}"] + cmd[1:]
+
+    max_bytes = (end - start + 1) if partial else None
 
     async def stream_ffmpeg():
         proc = await asyncio.create_subprocess_exec(
@@ -217,11 +261,17 @@ async def _stream_transcoded(request: Request, song: Song, preset: dict) -> Stre
             stderr=asyncio.subprocess.DEVNULL,
         )
         try:
+            remaining = max_bytes
             while True:
-                chunk = await proc.stdout.read(65536)
+                size = 65536 if remaining is None else min(65536, remaining)
+                if size <= 0:
+                    break
+                chunk = await proc.stdout.read(size)
                 if not chunk:
                     break
                 yield chunk
+                if remaining is not None:
+                    remaining -= len(chunk)
         finally:
             try:
                 proc.kill()
@@ -229,14 +279,24 @@ async def _stream_transcoded(request: Request, song: Song, preset: dict) -> Stre
                 pass
             await proc.wait()
 
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Transcoded": "true",
+    }
+    if total > 0:
+        headers["Accept-Ranges"] = "bytes"
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        return StreamingResponse(
+            stream_ffmpeg(),
+            status_code=206,
+            media_type=f"audio/{preset['ext']}",
+            headers=headers,
+        )
     return StreamingResponse(
         stream_ffmpeg(),
         media_type=f"audio/{preset['ext']}",
-        headers={
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-cache",
-            "X-Transcoded": "true",
-        },
+        headers=headers,
     )
 
 

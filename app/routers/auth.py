@@ -26,6 +26,7 @@ from ..admin_security import (
 
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
+ACCESS_COOKIE = "askaria_access"
 
 
 # ── Rate limiting & Client IP (Compatible Reverse Proxy) ─────────────────────
@@ -129,13 +130,18 @@ async def _resolve_user(
     token: Optional[str],
     db: AsyncSession,
     allowed_types: tuple,
+    request: Optional[Request] = None,
 ) -> User:
     raw_token = None
     if credentials:
         raw_token = credentials.credentials
     elif token:
         raw_token = token
-    else:
+    elif request is not None:
+        # Jeton d'accès posé en cookie HttpOnly à la connexion : le JavaScript
+        # ne peut pas le lire (protection XSS), mais le navigateur l'envoie.
+        raw_token = (request.cookies.get(ACCESS_COOKIE) or "").strip() or None
+    if not raw_token:
         raise HTTPException(status_code=401, detail="Non authentifie")
 
     payload = decode_token(raw_token)
@@ -169,6 +175,7 @@ async def _resolve_user(
 
 
 async def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db)
@@ -176,10 +183,11 @@ async def get_current_user(
     # Un token de type `stream` (15 min, destiné aux URLs audio) ne doit
     # JAMAIS ouvrir les routes API classiques : un lien partagé donnerait
     # sinon un accès complet au compte.
-    return await _resolve_user(credentials, token, db, ("access",))
+    return await _resolve_user(credentials, token, db, ("access",), request)
 
 
 async def get_stream_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db)
@@ -189,7 +197,7 @@ async def get_stream_user(
     À réserver aux routes de lecture média (/stream, /file, /download,
     /waveform) qui reçoivent le token en query string.
     """
-    return await _resolve_user(credentials, token, db, ("access", "stream"))
+    return await _resolve_user(credentials, token, db, ("access", "stream"), request)
 
 
 # ── Administration : jeton de console uniquement ──────────────────────────────
@@ -301,7 +309,8 @@ def _clear_console_cookie(response: Response) -> None:
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
 @router.post("/login", response_model=TokenResponse)
-async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+async def login(req: LoginRequest, request: Request, response: Response,
+                db: AsyncSession = Depends(get_db)):
     # Rate limiting par IP (compatible Reverse Proxy)
     client_ip = _get_client_ip(request)
     await _check_rate_limit(db, client_ip)
@@ -333,8 +342,21 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     # Login reussi : reinitialiser le compteur
     await reset_rate_limit(db, f"login:{client_ip}")
 
+    access_token = create_token(user.id, "access", user.token_version)
+    # Le lecteur web s'appuie sur ce cookie HttpOnly : le jeton n'est plus
+    # stocké dans localStorage, donc illisible par un script injecté (XSS).
+    response.set_cookie(
+        ACCESS_COOKIE,
+        access_token,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
+
     return TokenResponse(
-        accesstoken=create_token(user.id, "access", user.token_version),
+        accesstoken=access_token,
         refreshtoken=create_token(user.id, "refresh", user.token_version),
         user={"id": user.id, "username": user.username, "role": user.role, "can_download": user.can_download}
     )
@@ -624,6 +646,35 @@ async def admin_lock(response: Response):
     """Ferme la session de console en effaçant le cookie HttpOnly."""
     _clear_console_cookie(response)
     return {"ok": True}
+
+
+class AdminPasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@router.post("/admin/password")
+async def admin_change_password(
+    req: AdminPasswordChange,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_admin_console),
+):
+    """Change le mot de passe de l'admin connecté (console uniquement)."""
+    if not bcrypt.checkpw(req.current_password.encode(), user.password.encode()):
+        raise HTTPException(status_code=400, detail="Mot de passe actuel incorrect")
+    if len(req.new_password) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Le nouveau mot de passe doit contenir au moins 6 caractères",
+        )
+    user.password = bcrypt.hashpw(req.new_password.encode(), bcrypt.gensalt()).decode()
+    # Invalide toutes les sessions, y compris ce cookie de console : l'admin
+    # devra se reconnecter avec son nouveau mot de passe.
+    user.token_version = (user.token_version or 0) + 1
+    await db.commit()
+    response.delete_cookie(ACCESS_COOKIE, path="/")
+    return {"ok": True, "message": "Mot de passe modifié. Reconnectez-vous."}
 
 
 @router.get("/users/no-email")
@@ -952,12 +1003,14 @@ async def admin_reset_password(
 
 @router.post("/logout")
 async def logout(
+    response: Response,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Invalide immédiatement tous les tokens actifs de l'utilisateur."""
     user.token_version = (user.token_version or 0) + 1
     await db.commit()
+    response.delete_cookie(ACCESS_COOKIE, path="/")
     return {"message": "Deconnecte"}
 
 
