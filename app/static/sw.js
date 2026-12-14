@@ -15,7 +15,7 @@ const ASSETS = [
 // Chemins qui ne doivent jamais être servis depuis le cache : données
 // personnelles, flux audio, API et médias.
 const NO_CACHE = [
-  '/auth/', '/getall/', '/stream/', '/file/', '/img/', '/lyrics', '/playlists',
+  '/admin', '/auth/', '/getall/', '/stream/', '/file/', '/img/', '/lyrics', '/playlists',
   '/search', '/scan', '/users/', '/stats/', '/favourite', '/favourites',
   '/track/', '/radio', '/album/', '/artist/', '/genres', '/decades',
   '/downloader/', '/health',

@@ -126,7 +126,7 @@ from .routers.library import (songs_router, albums_router, artists_router,
 from .routers.extras  import (lyrics_router, stats_router, scan_router,
                                users_router, favourites_router, lastfm_router,
                                radio_router)
-from .routers.stream  import router as stream_router
+from .routers.stream  import router as stream_router, root_router as stream_root_router
 from .routers.compat  import compat_router
 from .routers.websocket import router as ws_router
 from .routers.downloader import router as downloader_router
@@ -145,8 +145,10 @@ app.include_router(favourites_router,                   tags=["Favourites"])
 app.include_router(radio_router,                        tags=["Radio"])
 app.include_router(downloader_router,                   tags=["Downloader"])
 app.include_router(stream_router,    prefix="/stream",  tags=["Stream"])
-# Routes download et waveform accessibles sans prefix (compatibilité app mobile)
-app.include_router(stream_router,    prefix="",         tags=["Stream"], include_in_schema=False)
+# Routes download et waveform accessibles sans prefix (compatibilité app mobile).
+# On n'inclut PAS tout le routeur stream à la racine : sa route `/{song_id}`
+# masquerait `/admin`, `/index.html` et les futures routes d'un seul segment.
+app.include_router(stream_root_router, tags=["Stream"], include_in_schema=False)
 app.include_router(compat_router,                       tags=["Compat"])
 app.include_router(ws_router,                           tags=["WebSocket"])
 app.include_router(lastfm_router,                       tags=["LastFM"])
@@ -188,6 +190,13 @@ async def admin_ui(_: User = Depends(require_admin_console)):
 async def web_player():
     p = os.path.join(static_dir, "index.html")
     return FileResponse(p) if os.path.exists(p) else JSONResponse({"name": "Askaria", "version": "1.1.0"})
+
+@app.get("/index.html", include_in_schema=False)
+async def web_player_index():
+    # Alias : certains favoris, raccourcis PWA ou proxys inverses demandent
+    # encore `/index.html`. Sans cette route, `/{song_id}` (avant correctif)
+    # renvoyait une erreur 422 « int_parsing » illisible.
+    return await web_player()
 
 
 async def _pregenerate_artist_avatars():

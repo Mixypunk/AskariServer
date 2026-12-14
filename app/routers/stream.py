@@ -20,6 +20,12 @@ from ..routers.auth import get_stream_user
 from ..config import settings
 
 router = APIRouter()
+# Certaines routes doivent rester accessibles à la racine (compatibilité apps
+# mobiles/TV/PC : `/download/{hash}` et `/waveform/{hash}`). On les isole dans
+# un routeur dédié : inclure tout `router` sans préfixe exposerait aussi
+# `/{song_id}`, qui capturerait `/admin`, `/index.html` et toute autre route
+# d'un seul segment avant qu'elles ne soient déclarées.
+root_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 QUALITY_PRESETS = {
@@ -410,6 +416,7 @@ def _content_disposition(filename: str) -> str:
 
 
 @router.get("/download/{song_hash}")
+@root_router.get("/download/{song_hash}")
 async def download_track(
     song_hash: str,
     db:   AsyncSession = Depends(get_db),
@@ -451,6 +458,7 @@ async def download_track(
     )
 
 @router.get("/waveform/{song_hash}")
+@root_router.get("/waveform/{song_hash}")
 async def get_waveform(
     song_hash: str,
     db:   AsyncSession = Depends(get_db),
