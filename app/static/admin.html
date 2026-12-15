@@ -1237,8 +1237,9 @@ async function loadDashboard() {
     document.getElementById('scan-total-artists').textContent = allArtists.length.toLocaleString('fr');
   }
   // Users
-  const users = await api('GET', '/users/list');
-  if (users) {
+  const usersData = await api('GET', '/users/list');
+  if (usersData) {
+    const users = usersArray(usersData);
     document.getElementById('stat-users').textContent = users.length;
     renderUsers(users);
   }
@@ -1392,11 +1393,23 @@ function exportCSV() {
 //  UTILISATEURS
 // ════════════════════════════════════════════════════
 async function loadUsers() {
-  const users = await api('GET', '/users/list');
-  if (users) renderUsers(users);
+  const data = await api('GET', '/users/list');
+  if (data) { renderUsers(data); return; }
+  const tbody = document.getElementById('users-tbody');
+  if (tbody) tbody.innerHTML =
+    '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text3)">'
+    + 'Impossible de charger les utilisateurs. Rechargez la page ou reconnectez-vous.</td></tr>';
 }
 
-function renderUsers(users) {
+// `/users/list` répond `{ users: [...] }` : on tolère aussi un tableau brut
+// pour rester compatible avec les anciennes versions de l'API.
+function usersArray(payload) {
+  if (Array.isArray(payload)) return payload;
+  return Array.isArray(payload?.users) ? payload.users : [];
+}
+
+function renderUsers(payload) {
+  const users = usersArray(payload);
   const tbody = document.getElementById('users-tbody');
   if (!tbody) return;
   const me = localStorage.getItem('askari_user');
@@ -1436,16 +1449,16 @@ async function addUser() {
   if (password.length < 6) { showErr(errEl, 'Mot de passe trop court (6 min)'); return; }
 
   const r = await api('POST', '/users/create', { username, password, role });
-  if (r?.id) {
+  if (r?.ok) {
     toast(`Utilisateur "${username}" créé`);
     closeModal('modal-add-user');
     document.getElementById('new-user-name').value = '';
     document.getElementById('new-user-pass').value = '';
     loadUsers();
-    const users = await api('GET', '/users/list');
-    if (users) document.getElementById('stat-users').textContent = users.length;
+    const data = await api('GET', '/users/list');
+    if (data) document.getElementById('stat-users').textContent = usersArray(data).length;
   } else {
-    showErr(errEl, 'Erreur — nom déjà pris ou droits insuffisants');
+    showErr(errEl, 'Erreur — nom déjà pris, limite atteinte ou droits insuffisants');
   }
 }
 
