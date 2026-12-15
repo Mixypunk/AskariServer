@@ -219,6 +219,19 @@ async def get_lyrics(
 # ── STATS ─────────────────────────────────────────────────────────────────────
 stats_router = APIRouter()
 
+def _stats_cutoff(period: str, days: Optional[int] = None) -> Optional[datetime]:
+    """Calcule la date de coupure pour les classements de stats."""
+    from datetime import timedelta
+    if days is not None:
+        days = max(1, min(days, 3660))
+        return datetime.utcnow() - timedelta(days=days)
+    if period == "week":
+        return datetime.utcnow() - timedelta(days=7)
+    if period == "month":
+        return datetime.utcnow() - timedelta(days=30)
+    return None
+
+
 @stats_router.get("/stats/overview")
 async def stats_overview(
     db: AsyncSession = Depends(get_db),
@@ -234,6 +247,15 @@ async def stats_overview(
         select(func.count(PlayHistory.id))
         .where(PlayHistory.user_id == user.id)
     )).scalar() or 0
+    unique_songs = (await db.execute(
+        select(func.count(func.distinct(PlayHistory.song_id)))
+        .where(PlayHistory.user_id == user.id)
+    )).scalar() or 0
+    month_start  = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    this_month   = (await db.execute(
+        select(func.count(PlayHistory.id))
+        .where(PlayHistory.user_id == user.id, PlayHistory.played_at >= month_start)
+    )).scalar() or 0
     # Temps d'écoute total (secondes) de cet utilisateur
     listen_secs  = (await db.execute(
         select(func.sum(Song.duration))
@@ -241,13 +263,16 @@ async def stats_overview(
         .where(PlayHistory.user_id == user.id)
     )).scalar() or 0
     return {
-        "total_songs":   total_songs,
-        "total_albums":  total_albums,
-        "total_artists": total_artists,
-        "total_seconds": dur_secs,
-        "total_plays":   total_plays,
+        "total_songs":    total_songs,
+        "total_albums":   total_albums,
+        "total_artists":  total_artists,
+        "total_seconds":  dur_secs,
+        "total_plays":    total_plays,
+        "unique_songs":   unique_songs,
+        "total_minutes":  round(listen_secs / 60),
+        "this_month":     this_month,
         "listen_seconds": listen_secs,
-        "listen_hours":  round(listen_secs / 3600, 1),
+        "listen_hours":   round(listen_secs / 3600, 1),
     }
 
 
@@ -255,21 +280,15 @@ async def stats_overview(
 async def top_tracks(
     limit: int = 10,
     period: str = "all",   # all | week | month
+    days: Optional[int] = None,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Top titres les plus écoutés par l'utilisateur."""
-    from datetime import timedelta
     from .library import song_to_dict
 
     limit = max(1, min(limit, 100))
-
-    # Filtre période
-    cutoff = None
-    if period == "week":
-        cutoff = datetime.utcnow() - timedelta(days=7)
-    elif period == "month":
-        cutoff = datetime.utcnow() - timedelta(days=30)
+    cutoff = _stats_cutoff(period, days)
 
     q = (
         select(Song, func.count(PlayHistory.id).label("plays"))
@@ -298,19 +317,13 @@ async def top_tracks(
 async def top_artists(
     limit: int = 10,
     period: str = "all",
+    days: Optional[int] = None,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Top artistes les plus écoutés par l'utilisateur."""
-    from datetime import timedelta
-
     limit = max(1, min(limit, 100))
-
-    cutoff = None
-    if period == "week":
-        cutoff = datetime.utcnow() - timedelta(days=7)
-    elif period == "month":
-        cutoff = datetime.utcnow() - timedelta(days=30)
+    cutoff = _stats_cutoff(period, days)
 
     q = (
         select(Artist, func.count(PlayHistory.id).label("plays"))

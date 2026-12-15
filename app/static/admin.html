@@ -1977,40 +1977,52 @@ function startScanPolling() {
 async function loadStats() {
   const ov = await api('GET', '/stats/overview');
   if (ov) {
-    document.getElementById('st-plays').textContent = ov.total_plays?.toLocaleString('fr') || '0';
-    document.getElementById('st-unique').textContent = ov.unique_songs?.toLocaleString('fr') || '0';
-    document.getElementById('st-time').textContent = ov.total_minutes?.toLocaleString('fr') || '0';
-    document.getElementById('st-month').textContent = ov.this_month?.toLocaleString('fr') || '0';
+    const minutes = ov.total_minutes ?? Math.round((ov.listen_seconds || 0) / 60);
+    document.getElementById('st-plays').textContent = (ov.total_plays ?? 0).toLocaleString('fr');
+    document.getElementById('st-unique').textContent = (ov.unique_songs ?? 0).toLocaleString('fr');
+    document.getElementById('st-time').textContent = minutes.toLocaleString('fr');
+    document.getElementById('st-month').textContent = (ov.this_month ?? 0).toLocaleString('fr');
   }
-  const tracks = await api('GET', '/stats/top-tracks?limit=10&days=30');
+  const tracksRes = await api('GET', '/stats/top-tracks?limit=10&period=month');
+  const tracks = Array.isArray(tracksRes) ? tracksRes : (tracksRes?.items || []);
   const tl = document.getElementById('top-tracks-list');
-  if (tracks?.length) {
-    tl.innerHTML = tracks.map((t,i) => `
+  if (tracks.length) {
+    tl.innerHTML = tracks.map((t, i) => {
+      const title = t.title ?? t.song?.title ?? '';
+      const artist = t.artist ?? t.song?.artist ?? '';
+      const plays = t.user_plays ?? t.plays ?? 0;
+      return `
       <div style="display:flex;align-items:center;gap:10px;padding:.5rem 0;border-bottom:1px solid var(--border)">
         <div style="width:20px;text-align:center;font-size:13px;font-weight:700;color:${i<3?'var(--accent2)':'var(--text3)'}">${i+1}</div>
         <div style="flex:1;overflow:hidden">
-          <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.song?.title||'')}</div>
-          <div style="font-size:12px;color:var(--text2)">${esc(t.song?.artist||'')}</div>
+          <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title)}</div>
+          <div style="font-size:12px;color:var(--text2)">${esc(artist)}</div>
         </div>
-        <div style="font-size:12px;color:var(--text3);flex-shrink:0">${t.plays}×</div>
-      </div>`).join('');
+        <div style="font-size:12px;color:var(--text3);flex-shrink:0">${plays}×</div>
+      </div>`;
+    }).join('');
   } else {
     tl.innerHTML = '<div class="empty-state"><p>Pas encore de données d\'écoute</p></div>';
   }
-  const artists = await api('GET', '/stats/top-artists?limit=10&days=30');
+  const artistsRes = await api('GET', '/stats/top-artists?limit=10&period=month');
+  const artists = Array.isArray(artistsRes) ? artistsRes : (artistsRes?.items || []);
   const al = document.getElementById('top-artists-list');
-  if (artists?.length) {
+  if (artists.length) {
     const max = artists[0]?.plays || 1;
-    al.innerHTML = artists.map((a,i) => `
+    al.innerHTML = artists.map((a, i) => {
+      const name = a.name ?? a.artist ?? '';
+      const plays = a.plays ?? 0;
+      return `
       <div style="padding:.5rem 0;border-bottom:1px solid var(--border)">
         <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
-          <span style="font-weight:${i<3?'600':'400'}">${esc(a.artist)}</span>
-          <span style="color:var(--text3)">${a.plays} écoute${a.plays>1?'s':''}</span>
+          <span style="font-weight:${i<3?'600':'400'}">${esc(name)}</span>
+          <span style="color:var(--text3)">${plays} écoute${plays>1?'s':''}</span>
         </div>
         <div class="progress-bar" style="height:4px">
-          <div class="progress-fill" style="width:${Math.round(a.plays/max*100)}%"></div>
+          <div class="progress-fill" style="width:${Math.round(plays/max*100)}%"></div>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
   } else {
     al.innerHTML = '<div class="empty-state"><p>Pas encore de données</p></div>';
   }
