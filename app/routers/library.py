@@ -232,7 +232,7 @@ async def get_albums(
     cache_key = f"albums:{start}:{limit}:{sortby}:{reverse}"
     cached = _cache_get(cache_key)
     if cached:
-        return {"items": cached}
+        return {"items": cached["items"], "total": cached["total"]}
 
     is_desc = str(reverse).lower() in ("1", "true")
     
@@ -251,8 +251,9 @@ async def get_albums(
     )
     albums = result.scalars().all()
     items = [album_to_dict(a) for a in albums]
-    _cache_set(cache_key, items)
-    return {"items": items}
+    total = await db.scalar(select(func.count(Album.id))) or 0
+    _cache_set(cache_key, {"items": items, "total": total})
+    return {"items": items, "total": total}
 
 
 @albums_router.get("/album/{album_hash}/tracks")
@@ -305,7 +306,7 @@ async def get_artists(
     cache_key = f"artists:{start}:{limit}:{sortby}:{reverse}"
     cached = _cache_get(cache_key)
     if cached:
-        return {"items": cached}
+        return {"items": cached["items"], "total": cached["total"]}
 
     is_desc = str(reverse).lower() in ("1", "true")
     
@@ -322,8 +323,9 @@ async def get_artists(
     )
     artists = result.scalars().all()
     items = [artist_to_dict(a) for a in artists]
-    _cache_set(cache_key, items)
-    return {"items": items}
+    total = await db.scalar(select(func.count(Artist.id))) or 0
+    _cache_set(cache_key, {"items": items, "total": total})
+    return {"items": items, "total": total}
 
 
 async def _find_artist_by_hash(db, artist_hash: str):

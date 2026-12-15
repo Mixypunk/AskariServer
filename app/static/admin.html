@@ -952,6 +952,11 @@ const PAGE_SIZE = 50;
 let allSongs = [], allAlbums = [], allArtists = [];
 let filteredSongs = [];
 let currentLibTab = 'songs';
+// Les endpoints sont paginés (1000 titres / 500 albums / 500 artistes max) :
+// la bibliothèque complète n'est chargée qu'à l'ouverture de l'onglet.
+let libraryLoaded = false;
+let libraryLoading = null;
+let scanWasRunning = false;
 
 // ════════════════════════════════════════════════════
 //  UTILS
@@ -1414,28 +1419,35 @@ async function pingHealth() {
   }
 }
 
+function setCount(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = Number(value || 0).toLocaleString('fr');
+}
+
 async function loadDashboard() {
-  // Songs
+  // Les listes sont paginées côté serveur (`total` donne le vrai total) :
+  // on ne déduit donc jamais les compteurs de la longueur d'une page.
   const songs = await api('GET', '/getall/songs?limit=1000');
   if (songs?.items) {
-    allSongs = songs.items;
-    document.getElementById('stat-songs').textContent = allSongs.length.toLocaleString('fr');
-    document.getElementById('scan-total-songs').textContent = allSongs.length.toLocaleString('fr');
-    renderRecentSongs(allSongs.slice(0, 8));
+    if (!libraryLoaded) allSongs = songs.items;
+    const songTotal = Number.isFinite(songs.total) ? songs.total : allSongs.length;
+    setCount('stat-songs', songTotal);
+    setCount('scan-total-songs', songTotal);
+    renderRecentSongs(songs.items.slice(0, 8));
   }
-  // Albums
-  const albums = await api('GET', '/getall/albums?limit=1000');
+  const albums = await api('GET', '/getall/albums?limit=500');
   if (albums?.items) {
-    allAlbums = albums.items;
-    document.getElementById('stat-albums').textContent = allAlbums.length.toLocaleString('fr');
-    document.getElementById('scan-total-albums').textContent = allAlbums.length.toLocaleString('fr');
+    if (!libraryLoaded) allAlbums = albums.items;
+    const albumTotal = Number.isFinite(albums.total) ? albums.total : allAlbums.length;
+    setCount('stat-albums', albumTotal);
+    setCount('scan-total-albums', albumTotal);
   }
-  // Artists
-  const artists = await api('GET', '/getall/artists?limit=1000');
+  const artists = await api('GET', '/getall/artists?limit=500');
   if (artists?.items) {
-    allArtists = artists.items;
-    document.getElementById('stat-artists').textContent = allArtists.length.toLocaleString('fr');
-    document.getElementById('scan-total-artists').textContent = allArtists.length.toLocaleString('fr');
+    if (!libraryLoaded) allArtists = artists.items;
+    const artistTotal = Number.isFinite(artists.total) ? artists.total : allArtists.length;
+    setCount('stat-artists', artistTotal);
+    setCount('scan-total-artists', artistTotal);
   }
   // Users
   const usersData = await api('GET', '/users/list');
@@ -1462,7 +1474,11 @@ function showPage(name) {
   document.getElementById('page-title').textContent = pageNames[name] || name;
   currentPage = name;
 
-  if (name === 'library') { filteredSongs = allSongs; renderLibrary(); }
+  if (name === 'library') {
+    filteredSongs = allSongs;
+    renderLibrary();
+    if (!libraryLoaded) loadFullLibrary();
+  }
   if (name === 'stats') loadStats();
   if (name === 'scan') checkScanStatus();
   if (name === 'users') loadUsers();
@@ -1471,6 +1487,60 @@ function showPage(name) {
 // ════════════════════════════════════════════════════
 //  BIBLIOTHÈQUE
 // ════════════════════════════════════════════════════
+
+// Récupère toutes les pages d'un endpoint paginé (le serveur plafonne chaque
+// réponse : 1000 titres, 500 albums/artistes). Renvoie null en cas d'échec.
+async function fetchAllPages(path, limit) {
+  const items = [];
+  let start = 0;
+  for (let guard = 0; guard < 500; guard++) {
+    const data = await api('GET', `${path}?start=${start}&limit=${limit}`);
+    if (!data || !Array.isArray(data.items)) return null;
+    items.push(...data.items);
+    const total = Number.isFinite(data.total) ? data.total : null;
+    if (data.items.length < limit) break;
+    start += data.items.length;
+    if (total !== null && start >= total) break;
+  }
+  return items;
+}
+
+// Charge la bibliothèque complète à la première ouverture de l'onglet.
+async function loadFullLibrary() {
+  if (libraryLoaded) return;
+  if (libraryLoading) return libraryLoading;
+  const countEl = document.getElementById('songs-count');
+  if (countEl) countEl.textContent = 'Chargement de la bibliothèque…';
+
+  libraryLoading = (async () => {
+    try {
+      const [songs, albums, artists] = await Promise.all([
+        fetchAllPages('/getall/songs', 1000),
+        fetchAllPages('/getall/albums', 500),
+        fetchAllPages('/getall/artists', 500),
+      ]);
+      let complete = true;
+      if (songs) allSongs = songs; else complete = false;
+      if (albums) allAlbums = albums; else complete = false;
+      if (artists) allArtists = artists; else complete = false;
+
+      filteredSongs = allSongs;
+      libPage = 0;
+      renderLibrary();
+      renderAlbums();
+      renderArtistsLib();
+      if (!complete && countEl) {
+        countEl.textContent = 'Bibliothèque partiellement chargée — rechargez la page.';
+        return;
+      }
+      libraryLoaded = true;
+    } finally {
+      libraryLoading = null;
+    }
+  })();
+  return libraryLoading;
+}
+
 function libTab(tab, el) {
   currentLibTab = tab;
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1866,6 +1936,7 @@ async function checkScanStatus() {
   const statusCard = document.getElementById('scan-status-card');
 
   if (r.scanning) {
+    scanWasRunning = true;
     const pct = r.total > 0 ? Math.round(r.done / r.total * 100) : 0;
     banner.classList.add('active');
     document.getElementById('scan-current').textContent = r.current || '...';
@@ -1886,6 +1957,8 @@ async function checkScanStatus() {
       <div style="background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.3);border-radius:8px;padding:.75rem 1rem;font-size:13px;color:var(--green)">
         Prêt — Aucun scan en cours
       </div>`;
+    // Un scan vient de se terminer : la bibliothèque en mémoire est obsolète.
+    if (scanWasRunning) { scanWasRunning = false; libraryLoaded = false; }
     await loadDashboard();
   }
 }
