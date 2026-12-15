@@ -913,7 +913,7 @@ async function doLogout() {
     songs = []; albums = []; artists = []; pls = []; favs = new Set();
     songsQid = null; songsRendered = 0;
     for (const k of Object.keys(QR)) delete QR[k];
-    resetAdminGate();
+    closeAdminGate();
     closeLyrics(); closeCtx(); toggleQueue(false);
     document.getElementById('login').style.display = 'flex';
     document.getElementById('app').style.display = 'none';
@@ -1177,6 +1177,16 @@ async function submitAdminSecret() {
 
   if (!r || !r.ok) {
     if (r?.status === 401) { doLogout(); return; }
+    // 404 volontairement générique : on vérifie d'abord que la session du
+    // lecteur est encore valide. Si le cookie d'accès a expiré, on repart
+    // proprement vers la connexion au lieu d'accuser la combinaison.
+    const me = await fetch('/auth/user').catch(() => null);
+    if (me && me.status === 401) {
+      await doLogout();
+      const le = document.getElementById('lerr');
+      if (le) le.textContent = 'Session expirée. Reconnectez-vous avant d’ouvrir l’administration.';
+      return;
+    }
     const msg = (r?.status === 503 || r?.status === 429)
       ? (data?.detail || 'Réessayez plus tard.')
       : 'Combinaison invalide.';

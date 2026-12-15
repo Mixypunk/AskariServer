@@ -263,13 +263,19 @@ async def require_admin_console(
 
 
 async def _admin_gate_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Admet un jeton `access` d'admin pour le déverrouillage, sinon 404."""
+    """Admet un jeton `access` d'admin pour le déverrouillage, sinon 404.
+
+    `request` est transmis à `_resolve_user` pour accepter le cookie HttpOnly
+    `askaria_access` : depuis le passage de la session au cookie, le lecteur
+    n'a plus de jeton en mémoire après un rechargement de page.
+    """
     try:
-        user = await _resolve_user(credentials, token, db, ("access",))
+        user = await _resolve_user(credentials, token, db, ("access",), request)
     except HTTPException:
         raise _not_found()
     if user.role != "admin":
