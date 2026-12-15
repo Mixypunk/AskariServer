@@ -510,7 +510,7 @@
             <div style="font-size:13px;display:flex;flex-direction:column;gap:.5rem">
               <div style="display:flex;justify-content:space-between">
                 <span style="color:var(--text2)">Version</span>
-                <span id="info-version">1.0.0</span>
+                <span id="info-version">—</span>
               </div>
               <div style="display:flex;justify-content:space-between">
                 <span style="color:var(--text2)">API</span>
@@ -518,7 +518,7 @@
               </div>
               <div style="display:flex;justify-content:space-between">
                 <span style="color:var(--text2)">Status</span>
-                <span class="badge badge-green">En ligne</span>
+                <span id="info-status" class="badge badge-green"><span class="status-dot"></span>Vérification…</span>
               </div>
               <div style="display:flex;justify-content:space-between">
                 <span style="color:var(--text2)">Accès</span>
@@ -1197,21 +1197,35 @@ async function initApp() {
   }
 }
 
-// Statut réel du serveur : le badge ne doit pas rester « En ligne » alors
-// que l'API ne répond plus.
+// Statut réel du serveur : les badges ne doivent pas rester « En ligne »
+// alors que l'API ne répond plus. `/health` fournit aussi la version.
 let healthTimer = null;
 async function pingHealth() {
-  const el = document.getElementById('server-status');
-  if (!el) return;
   let online = false;
+  let data = null;
   try {
     const r = await fetch(API + '/health', { cache: 'no-store' });
     online = r.ok;
+    if (r.ok) data = await r.json().catch(() => null);
   } catch (_) {
     online = false;
   }
-  el.className = 'badge ' + (online ? 'badge-green' : 'badge-red');
-  el.innerHTML = '<span class="status-dot"></span>' + (online ? 'En ligne' : 'Hors ligne');
+
+  const cls = 'badge ' + (online ? 'badge-green' : 'badge-red');
+  const label = '<span class="status-dot"></span>' + (online ? 'En ligne' : 'Hors ligne');
+  // Bandeau supérieur et carte « État du serveur ».
+  for (const id of ['server-status', 'info-status']) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.className = cls;
+    el.innerHTML = label;
+  }
+
+  // La version vient du serveur (plus de valeur codée en dur).
+  if (data?.version) {
+    const v = document.getElementById('info-version');
+    if (v) v.textContent = data.version;
+  }
 }
 
 async function loadDashboard() {
