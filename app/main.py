@@ -130,8 +130,10 @@ from .routers.stream  import router as stream_router, root_router as stream_root
 from .routers.compat  import compat_router
 from .routers.websocket import router as ws_router
 from .routers.downloader import router as downloader_router
+from .routers.invites import router as invites_router
 
 app.include_router(auth_router,       prefix="/auth",   tags=["Auth"])
+app.include_router(invites_router,                      tags=["Invitations"])
 app.include_router(users_router,                        tags=["Users"])
 app.include_router(songs_router,                        tags=["Songs"])
 app.include_router(albums_router,                       tags=["Albums"])
@@ -182,6 +184,15 @@ async def admin_ui(_: User = Depends(require_admin_console)):
     # Sans cookie de console valide, la route est indiscernable d'un chemin
     # inexistant : réponse 404 générique (aucun écran de connexion exposé).
     p = os.path.join(static_dir, "admin.html")
+    if not os.path.exists(p):
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(p, headers={"Cache-Control": "no-store"})
+
+@app.get("/invite/{code}", include_in_schema=False)
+async def invite_ui(code: str):
+    # Page publique de création de compte : le code est vérifié côté API,
+    # puis le formulaire demande un pseudo et un mot de passe.
+    p = os.path.join(static_dir, "invite.html")
     if not os.path.exists(p):
         raise HTTPException(status_code=404, detail="Not Found")
     return FileResponse(p, headers={"Cache-Control": "no-store"})

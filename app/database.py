@@ -257,6 +257,33 @@ class PasswordResetCode(Base):
     requested_ip = Column(String(64), nullable=True)
 
 
+class InvitationCode(Base):
+    """
+    Invitation à créer un compte, liée à une adresse email.
+
+    L'administrateur génère un code à 8 caractères (sans ambiguïté) envoyé par
+    email. La personne ouvre `/invite/{code}` et crée elle-même son compte :
+    le pseudo et le mot de passe sont choisis par elle, l'email ne peut pas
+    être modifié (il vient du code).
+
+    Sécurité :
+      • code généré par `secrets` (CSPRNG) ;
+      • stocké **haché** (HMAC-SHA256 + SECRET_KEY), jamais en clair ;
+      • usage unique : la ligne est supprimée dès la création du compte ;
+      • expiration (7 jours par défaut) et révocation possibles ;
+      • partagé entre tous les workers uvicorn (stockage en DB).
+    """
+    __tablename__ = "invitation_codes"
+    id         = Column(Integer, primary_key=True, index=True)
+    email      = Column(String(200), nullable=False, index=True)
+    code_hash  = Column(String(64), nullable=False, unique=True, index=True)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                        nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False,
+                        index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
 async def init_db():
     """Crée les tables si elles n'existent pas (idempotent).
 

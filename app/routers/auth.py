@@ -292,6 +292,23 @@ def _is_https(request: Request) -> bool:
     return False
 
 
+def set_access_cookie(response: Response, request: Request, token: str) -> None:
+    """Pose le jeton d'accès en cookie HttpOnly (session du lecteur).
+
+    Utilisé par la connexion classique et par l'acceptation d'une invitation,
+    pour que le lecteur reconnaisse immédiatement le nouveau compte.
+    """
+    response.set_cookie(
+        ACCESS_COOKIE,
+        token,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https(request),
+        path="/",
+    )
+
+
 def _set_console_cookie(response: Response, request: Request, token: str) -> None:
     """Pose le jeton de console en cookie HttpOnly (invisible pour le JS).
 
@@ -351,15 +368,7 @@ async def login(req: LoginRequest, request: Request, response: Response,
     access_token = create_token(user.id, "access", user.token_version)
     # Le lecteur web s'appuie sur ce cookie HttpOnly : le jeton n'est plus
     # stocké dans localStorage, donc illisible par un script injecté (XSS).
-    response.set_cookie(
-        ACCESS_COOKIE,
-        access_token,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        httponly=True,
-        samesite="lax",
-        secure=request.url.scheme == "https",
-        path="/",
-    )
+    set_access_cookie(response, request, access_token)
 
     return TokenResponse(
         accesstoken=access_token,

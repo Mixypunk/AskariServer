@@ -602,6 +602,7 @@ async def list_users(db: AsyncSession = Depends(get_db),
     result = await db.execute(select(User))
     return {"users": [
         {"id": u.id, "username": u.username, "role": u.role,
+         "email": u.email,
          "is_active": u.is_active,
          "can_download": u.can_download,
          "last_seen": _iso_utc(u.last_seen)}

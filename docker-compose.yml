@@ -61,6 +61,10 @@ services:
       SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
       SMTP_SSL: "${SMTP_SSL:-false}"
 
+      # Invitations : code à 8 caractères, valable 7 jours par défaut.
+      INVITE_CODE_TTL_HOURS: "${INVITE_CODE_TTL_HOURS:-168}"
+      INVITE_MIN_PASSWORD_LENGTH: "${INVITE_MIN_PASSWORD_LENGTH:-8}"
+
       # ── Paroles ──────────────────────────────────────────────────────────
       LYRICS_ON_SCAN: "true"
 

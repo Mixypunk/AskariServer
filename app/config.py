@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     ALLOW_REGISTRATION: bool = False
     MAX_USERS: int = 10
 
+    # Invitations : code à 8 caractères lié à une adresse email, usage unique.
+    INVITE_CODE_TTL_HOURS: int = 168              # 7 jours
+    INVITE_MIN_PASSWORD_LENGTH: int = 8
+
     # Authentification par email uniquement
     # False (defaut) = accepte username OU email
     # True           = accepte UNIQUEMENT l'email (activer apres migration BDD 003)
