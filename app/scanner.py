@@ -1,7 +1,10 @@
 import asyncio
 import hashlib
+import json
 import os
 import logging
+import tempfile
+import time
 import httpx
 from pathlib import Path
 from typing import Optional
@@ -221,10 +224,29 @@ def _get_embedded_lyrics_sync(filepath: str) -> Optional[str]:
     return None
 
 
+_SCAN_STATE_FILE = os.path.join(tempfile.gettempdir(), "askaria_scan_status.json")
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Vérifie si un processus local existe encore (pour ignorer un état figé)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 class LibraryScanner:
     def __init__(self):
         self._scanning = False
         self._progress = {"total": 0, "done": 0, "current": "", "lyrics": 0}
+        self._last_state_write = 0.0
 
     @property
     def progress(self):
@@ -234,11 +256,67 @@ class LibraryScanner:
     def is_scanning(self):
         return self._scanning
 
-    async def scan_all(self, incremental: bool = False):
+    def _write_state(self, force: bool = False):
+        """Partage l'avancement du scan entre les workers uvicorn via /tmp."""
+        now = time.monotonic()
+        if not force and (now - self._last_state_write) < 0.25:
+            return
+        self._last_state_write = now
+        payload = {
+            "scanning": self._scanning,
+            "total": self._progress["total"],
+            "done": self._progress["done"],
+            "current": self._progress["current"],
+            "lyrics": self._progress["lyrics"],
+            "pid": os.getpid(),
+            "updated_at": time.time(),
+        }
+        tmp_path = f"{_SCAN_STATE_FILE}.{os.getpid()}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.replace(tmp_path, _SCAN_STATE_FILE)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+
+    def get_status(self) -> dict:
+        """Retourne l'état courant du scan (y compris s'il tourne sur un autre worker)."""
         if self._scanning:
+            return {"scanning": True, **self._progress}
+        try:
+            with open(_SCAN_STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("scanning"):
+                pid = data.get("pid")
+                updated_at = float(data.get("updated_at") or 0)
+                if pid != os.getpid() and _is_pid_alive(pid) and (time.time() - updated_at) < 1800:
+                    return {
+                        "scanning": True,
+                        "total": int(data.get("total") or 0),
+                        "done": int(data.get("done") or 0),
+                        "current": str(data.get("current") or ""),
+                        "lyrics": int(data.get("lyrics") or 0),
+                    }
+        except (FileNotFoundError, ValueError, OSError, TypeError):
+            pass
+        return {"scanning": False, "total": 0, "done": 0, "current": "", "lyrics": 0}
+
+    async def scan_all(self, incremental: bool = False):
+        if self._scanning or self.get_status()["scanning"]:
             logger.warning("Scan deja en cours")
             return
         self._scanning = True
+        self._progress = {
+            "total": 0,
+            "done": 0,
+            "current": "Recherche des fichiers audio...",
+            "lyrics": 0,
+        }
+        self._write_state(force=True)
         mode = "incremental" if incremental else "complet"
         logger.info(f"Demarrage scan {mode}...")
         start = datetime.utcnow()
@@ -260,12 +338,14 @@ class LibraryScanner:
 
             self._progress["total"] = len(all_files)
             self._progress["lyrics"] = 0
+            self._write_state(force=True)
             logger.info(f"{len(all_files)} fichiers audio trouves")
 
             lyrics_tasks = []
             for i, filepath in enumerate(all_files):
                 self._progress["done"] = i
                 self._progress["current"] = os.path.basename(filepath)
+                self._write_state()
                 song_id = await self._process_file(filepath)
                 if song_id and settings.LYRICS_ON_SCAN:
                     lyrics_tasks.append(song_id)
@@ -273,9 +353,17 @@ class LibraryScanner:
                 if i % 10 == 0:
                     await asyncio.sleep(0)
 
+            self._progress["done"] = len(all_files)
+            self._write_state(force=True)
+
             if settings.LYRICS_ON_SCAN and lyrics_tasks:
+                self._progress["current"] = f"Téléchargement des paroles ({len(lyrics_tasks)} titres)..."
+                self._write_state(force=True)
                 logger.info(f"Telechargement paroles pour {len(lyrics_tasks)} titres...")
                 await self._batch_fetch_lyrics(lyrics_tasks)
+
+            self._progress["current"] = "Finalisation..."
+            self._write_state(force=True)
 
             # Update track count for all albums globally
             async with AsyncSessionLocal() as db:
@@ -301,6 +389,7 @@ class LibraryScanner:
         finally:
             self._scanning = False
             self._progress = {"total": 0, "done": 0, "current": "", "lyrics": 0}
+            self._write_state(force=True)
 
     async def _process_file(self, filepath: str) -> Optional[int]:
         """

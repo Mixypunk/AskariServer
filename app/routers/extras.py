@@ -484,13 +484,29 @@ scan_router = APIRouter()
 @scan_router.post("/scan/start")
 async def start_scan(incremental: bool = False, _: User = Depends(require_admin_console)):
     from ..scanner import scanner
+    mode = "incremental" if incremental else "complet"
+    if scanner.get_status()["scanning"]:
+        return {"ok": True, "status": "already_running", "mode": mode}
     spawn(scanner.scan_all(incremental=incremental), name="scan-manuel")
-    return {"ok": True, "mode": "incremental" if incremental else "complet"}
+    return {"ok": True, "status": "started", "mode": mode}
 
 @scan_router.get("/scan/status")
 async def scan_status(_: User = Depends(get_current_user)):
     from ..scanner import scanner
-    return {"scanning": scanner.is_scanning, "progress": scanner.progress}
+    status = scanner.get_status()
+    return {
+        "scanning": status["scanning"],
+        "total": status["total"],
+        "done": status["done"],
+        "current": status["current"],
+        "lyrics": status["lyrics"],
+        "progress": {
+            "total": status["total"],
+            "done": status["done"],
+            "current": status["current"],
+            "lyrics": status["lyrics"],
+        },
+    }
 
 @scan_router.post("/scan/lyrics")
 async def fetch_missing_lyrics(_: User = Depends(require_admin_console)):
