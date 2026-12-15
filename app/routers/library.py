@@ -162,6 +162,8 @@ async def get_songs_folder(
 async def get_all_songs(
     start: int = 0,
     limit: int = 500,
+    sortby: str = "title",
+    reverse: str = "0",
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -169,7 +171,7 @@ async def get_all_songs(
     # puis on injecte les favoris de l'utilisateur courant
     start = max(0, start)
     limit = max(1, min(limit, 1000))
-    cache_key = f"songs_base:{start}:{limit}"
+    cache_key = f"songs_base:{start}:{limit}:{sortby}:{reverse}"
     cached_songs = _cache_get(cache_key)
 
     favs = await db.execute(select(Favourite.song_id).where(Favourite.user_id == user.id))
@@ -181,11 +183,21 @@ async def get_all_songs(
         total_count = await db.scalar(select(func.count(Song.id)))
         return {"items": items, "total": total_count}
 
+    is_desc = str(reverse).lower() in ("1", "true")
+    if sortby in ("created_date", "date_added"):
+        order_cols = (
+            (Song.date_added.desc().nullslast(), Song.id.desc())
+            if is_desc
+            else (Song.date_added.asc().nullslast(), Song.id.asc())
+        )
+    else:
+        order_cols = (Song.title.desc(), Song.id.desc()) if is_desc else (Song.title.asc(), Song.id.asc())
+
     result = await db.execute(
         select(Song)
         .options(selectinload(Song.artist), selectinload(Song.album),
         selectinload(Song.song_artists).selectinload(SongArtist.artist))
-        .order_by(Song.title)
+        .order_by(*order_cols)
         .offset(start).limit(limit)
     )
     songs = result.scalars().all()

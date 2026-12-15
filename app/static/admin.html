@@ -508,7 +508,7 @@ label {
       <label>Combinaison</label>
       <div id="gate-capture" class="combo-capture" tabindex="0" role="button"
            aria-label="Cliquez puis appuyez sur votre combinaison">
-        <span id="gate-combo-display">Cliquez ici puis appuyez sur Ctrl+Alt+…</span>
+        <span id="gate-combo-display">Taper votre combinaison</span>
       </div>
       <input id="gate-code" type="hidden" value="">
       <p class="combo-hint">
@@ -1427,10 +1427,9 @@ function setCount(id, value) {
 async function loadDashboard() {
   // Les listes sont paginées côté serveur (`total` donne le vrai total) :
   // on ne déduit donc jamais les compteurs de la longueur d'une page.
-  const songs = await api('GET', '/getall/songs?limit=1000');
+  const songs = await api('GET', '/getall/songs?limit=8&sortby=created_date&reverse=1');
   if (songs?.items) {
-    if (!libraryLoaded) allSongs = songs.items;
-    const songTotal = Number.isFinite(songs.total) ? songs.total : allSongs.length;
+    const songTotal = Number.isFinite(songs.total) ? songs.total : 0;
     setCount('stat-songs', songTotal);
     setCount('scan-total-songs', songTotal);
     renderRecentSongs(songs.items.slice(0, 8));
