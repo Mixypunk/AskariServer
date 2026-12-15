@@ -605,6 +605,7 @@
               <th>Rôle</th>
               <th>Dernière connexion</th>
               <th>Statut</th>
+              <th>Téléchargement</th>
               <th>Actions</th>
             </tr></thead>
             <tbody id="users-tbody"></tbody>
@@ -1397,7 +1398,7 @@ async function loadUsers() {
   if (data) { renderUsers(data); return; }
   const tbody = document.getElementById('users-tbody');
   if (tbody) tbody.innerHTML =
-    '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text3)">'
+    '<tr><td colspan="6" style="text-align:center;padding:2rem;color:var(--text3)">'
     + 'Impossible de charger les utilisateurs. Rechargez la page ou reconnectez-vous.</td></tr>';
 }
 
@@ -1434,9 +1435,27 @@ function renderUsers(payload) {
       <td class="td-muted">${fmtDate(u.last_seen)}</td>
       <td><span class="badge ${u.is_active ? 'badge-green' : 'badge-red'}">${u.is_active ? 'Actif' : 'Inactif'}</span></td>
       <td>
+        <button class="btn btn-sm ${u.can_download ? 'btn-success' : 'btn-ghost'}"
+                onclick="toggleDownload(${Number(u.id)},${u.can_download ? 'false' : 'true'},${jsq(u.username)})"
+                title="${u.can_download ? 'Retirer le droit de télécharger' : 'Autoriser le téléchargement'}">
+          ${u.can_download ? 'Autorisé' : 'Bloqué'}
+        </button>
+      </td>
+      <td>
         ${u.username !== me ? `<button class="btn btn-danger btn-sm" onclick="deleteUser(${Number(u.id)},${jsq(u.username)})">Gérer</button>` : '<span style="color:var(--text3);font-size:12px">—</span>'}
       </td>
-    </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text3)">Aucun utilisateur</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="6" style="text-align:center;padding:2rem;color:var(--text3)">Aucun utilisateur</td></tr>';
+}
+
+// Autorise ou retire le droit de télécharger (PATCH /users/{id}/permissions).
+async function toggleDownload(id, allow, name) {
+  const r = await api('PATCH', `/users/${id}/permissions?can_download=${allow}`);
+  if (r?.ok) {
+    toast(`Téléchargement ${allow ? 'autorisé' : 'bloqué'} pour "${name}"`, 'info');
+    loadUsers();
+  } else {
+    toast('Impossible de modifier la permission', 'error');
+  }
 }
 
 async function addUser() {
