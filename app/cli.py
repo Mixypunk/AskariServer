@@ -59,8 +59,11 @@ async def _reset_mfa(username: str) -> int:
 
         user.mfa_seed = None
         user.mfa_enabled = False
+        user.mfa_setup_emitted = False
+        user.mfa_last_totp_counter = None
         # Invalide les éventuels jetons de console admin encore actifs.
         user.token_version = (user.token_version or 0) + 1
+        user.console_version = (user.console_version or 0) + 1
         await db.commit()
 
         print(f"✅ MFA réinitialisée pour '{username}'.")

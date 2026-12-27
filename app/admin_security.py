@@ -166,15 +166,25 @@ def totp_now(secret_b32: str, at_time: Optional[float] = None) -> str:
     return _hotp(secret_b32, counter)
 
 
-def verify_totp(secret_b32: str, code: str, window: int = TOTP_WINDOW) -> bool:
+def verify_totp_counter(
+    secret_b32: str, code: str, window: int = TOTP_WINDOW
+) -> Optional[int]:
+    """Retourne le compteur TOTP accepté (le plus récent), sinon None."""
     cleaned = (code or "").strip().replace(" ", "")
     if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
-        return False
+        return None
     counter = int(time.time() // TOTP_PERIOD)
-    for offset in range(-window, window + 1):
-        if hmac.compare_digest(_hotp(secret_b32, counter + offset), cleaned):
-            return True
-    return False
+    # On parcourt du plus récent au plus ancien pour mémoriser le compteur
+    # maximal accepté et bloquer tout rejeu ultérieur.
+    for offset in range(window, -window - 1, -1):
+        candidate = counter + offset
+        if hmac.compare_digest(_hotp(secret_b32, candidate), cleaned):
+            return candidate
+    return None
+
+
+def verify_totp(secret_b32: str, code: str, window: int = TOTP_WINDOW) -> bool:
+    return verify_totp_counter(secret_b32, code, window) is not None
 
 
 def otpauth_url(secret_b32: str, account: str, issuer: str = "Askaria") -> str:

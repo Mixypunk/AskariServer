@@ -36,7 +36,7 @@ from ..database import InvitationCode, User, get_db
 from ..mailer import send_invitation_email
 from ..rate_limit import enforce_rate_limit
 from .auth import (_get_client_ip, create_token, require_admin_console,
-                   set_access_cookie)
+                   set_access_cookie, set_refresh_cookie)
 
 router = APIRouter()
 
@@ -334,10 +334,11 @@ async def accept_invitation(
 
     access_token = create_token(user.id, "access", user.token_version)
     set_access_cookie(response, request, access_token)
+    set_refresh_cookie(response, request,
+                       create_token(user.id, "refresh", user.token_version))
 
     return {
         "ok": True,
         "user": {"id": user.id, "username": user.username,
                  "role": user.role, "can_download": user.can_download},
-        "accesstoken": access_token,
     }

@@ -7,7 +7,7 @@ import httpx
 import logging
 import asyncio
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, desc, delete
 from sqlalchemy.orm import selectinload, Load
@@ -19,11 +19,30 @@ import bcrypt
 from ..database import (get_db, Song, Album, SongArtist, LyricsCache, PlayHistory,
                          User, Favourite, Artist, AsyncSessionLocal, Playlist, PlaylistEntry)
 from ..background import spawn
-from ..routers.auth import get_current_user, require_admin_console, create_token
+from ..routers.auth import (get_current_user, require_admin_console,
+                            create_token, set_access_cookie, set_refresh_cookie)
 from ..config import settings
 from ..scanner import make_hash, make_artist_hash
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_music_filepath(filepath: str) -> Path:
+    """Confine un chemin au(x) dossier(s) MUSIC_DIRS (SEC-01)."""
+    if not filepath:
+        raise HTTPException(status_code=400, detail="Chemin invalide")
+    try:
+        resolved = Path(filepath).resolve()
+        for music_dir in settings.music_dirs_list:
+            try:
+                resolved.relative_to(Path(music_dir).resolve())
+                return resolved
+            except ValueError:
+                continue
+    except (OSError, ValueError):
+        raise HTTPException(status_code=400, detail="Chemin invalide")
+    logger.warning("Chemin hors MUSIC_DIRS refuse: %s", filepath)
+    raise HTTPException(status_code=400, detail="Chemin invalide")
 
 
 # ── LRC PARSER ────────────────────────────────────────────────────────────────
@@ -158,6 +177,9 @@ lyrics_router = APIRouter()
 
 class LyricsRequest(BaseModel):
     trackhash: str
+    # Champ hérité des anciens clients : accepté uniquement s'il pointe dans
+    # MUSIC_DIRS, mais jamais utilisé pour la lecture (SEC-01). Le serveur
+    # s'appuie exclusivement sur `song.filepath` issu de la base.
     filepath: str = ""
 
 @lyrics_router.post("/lyrics")
@@ -180,16 +202,20 @@ async def get_lyrics(
         raise HTTPException(404, "Titre introuvable")
 
     # 1. Fichier .lrc ou tags embarques (priorite absolue)
-    # Essai avec le filepath de la requete ET celui en DB
-    # run_in_executor car mutagen est synchrone (I/O disque)
+    # Le chemin provient exclusivement de la base et doit rester confiné
+    # dans MUSIC_DIRS (SEC-01 : jamais de filepath arbitraire fourni client).
+    # Un ancien client qui fournit encore `filepath` doit pointer dans
+    # MUSIC_DIRS : sinon refus 400 immédiat, sans aucune lecture.
+    if body.filepath:
+        _validate_music_filepath(body.filepath)
+    safe_fp = str(_validate_music_filepath(song.filepath))
     loop = asyncio.get_running_loop()
-    for fp in set(filter(None, [body.filepath, song.filepath])):
-        raw = await loop.run_in_executor(None, get_lyrics_from_filepath, fp)
-        if raw:
-            parsed = parse_lrc(raw)
-            parsed["source"] = "lrc_file"
-            await save_lyrics_cache(db, song.id, raw, parsed["synced"], "lrc_file")
-            return parsed
+    raw = await loop.run_in_executor(None, get_lyrics_from_filepath, safe_fp)
+    if raw:
+        parsed = parse_lrc(raw)
+        parsed["source"] = "lrc_file"
+        await save_lyrics_cache(db, song.id, raw, parsed["synced"], "lrc_file")
+        return parsed
 
     # 2. Cache DB (lrclib precedemment telecharge)
     cache_r = await db.execute(
@@ -837,17 +863,26 @@ async def update_my_profile(
 @users_router.post("/users/me/password")
 async def change_password(
     body: PasswordChange,
+    request: Request,
+    response: Response,
     db:   AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Change le mot de passe après vérification de l'ancien."""
+    """Change le mot de passe et révoque les autres sessions (AUTH-11)."""
     if not bcrypt.checkpw(body.current_password.encode(), user.password.encode()):
         raise HTTPException(400, "Mot de passe actuel incorrect")
     if len(body.new_password) < 6:
         raise HTTPException(400, "Le nouveau mot de passe doit faire au moins 6 caractères")
     user.password = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    # Invalide immédiatement toutes les sessions existantes (autres appareils).
+    user.token_version = (user.token_version or 0) + 1
     await db.commit()
-    return {"ok": True, "message": "Mot de passe modifié"}
+    # La session web courante reçoit aussitôt un cookie à jour.
+    set_access_cookie(response, request,
+                      create_token(user.id, "access", user.token_version))
+    set_refresh_cookie(response, request,
+                       create_token(user.id, "refresh", user.token_version))
+    return {"ok": True, "message": "Mot de passe modifié. Autres sessions déconnectées."}
 
 
 @users_router.post("/users/me/avatar")

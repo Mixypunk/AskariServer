@@ -775,7 +775,8 @@ textarea.minp{resize:none;}select.minp{cursor:pointer;}
 
 'use strict';
 // ── STATE ──────────────────────────────────────────────────────────
-let tok = null;
+// La session web est portée par des cookies HttpOnly : aucun jeton n'est
+// conservé en mémoire ni dans localStorage.
 // Queue registry: instead of encoding full arrays in onclick, store them here
 const QR = {};   // {id: songArray}
 let qid = 0;
@@ -788,8 +789,9 @@ let meProfile = null;
 let songsQid = null, songsRendered = 0;
 const SONGS_PAGE = 120;
 let playedStack = [];
-let loadSeq = 0, triedTranscode = false;
+let loadSeq = 0, triedTranscode = false, triedStreamRefresh = false;
 let streamTok = null, streamTokExp = 0, streamTokPromise = null, streamTokTimer = null;
+let sessionRefreshTimer = null;
 let seekDragging = false, volDragging = false;
 const aud = document.getElementById('aud');
 
@@ -800,22 +802,37 @@ let adminChallenge = '';         // challenge MFA en cours
 let agSetupSecret = '';          // secret affiché au premier enrôlement
 
 // ── API ────────────────────────────────────────────────────────────
+// ── API ─────────────────────────────────────────────────────────────
+async function refreshSession() {
+  try {
+    const r = await fetch('/auth/web/refresh', {
+      method: 'POST', credentials: 'same-origin'
+    });
+    return r.ok;
+  } catch (_) { return false; }
+}
+async function authFetch(path, opts = {}, retried = false) {
+  const r = await fetch(path, { ...opts, credentials: 'same-origin' });
+  if (r.status === 401 && !retried) {
+    if (await refreshSession()) return authFetch(path, opts, true);
+  }
+  return r;
+}
 async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      // Sans jeton en mémoire, on laisse le cookie HttpOnly authentifier la
-      // requête : ne jamais envoyer « Bearer null ».
-      ...(tok ? { 'Authorization': 'Bearer ' + tok } : {}),
-      ...(opts.headers || {})
-    }
-  });
-  if (r.status === 401) { doLogout(); return null; }
-  if (!r.ok) return null;
-  // Certaines routes renvoient 204/texte vide : ne jamais laisser une exception
-  // de parsing remonter et casser l'appelant.
-  return r.json().catch(() => null);
+  try {
+    const r = await authFetch(path, {
+      ...opts,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(opts.headers || {})
+      }
+    });
+    if (r.status === 401) { expireSessionLocal(); return null; }
+    if (!r.ok) return null;
+    return r.json().catch(() => null);
+  } catch (_) {
+    return null;
+  }
 }
 const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b) });
 
@@ -838,7 +855,9 @@ async function ensureStreamToken(force = false) {
   return streamTokPromise;
 }
 function streamUrl(h, bitrate = 0) {
-  const t = streamTok || tok || '';
+  // Jamais de repli sur un access token : uniquement le jeton média dédié.
+  if (!streamTok) return '';
+  const t = streamTok;
   return `/stream/file/${encodeURIComponent(h)}/legacy?bitrate=${bitrate}&token=${encodeURIComponent(t)}`;
 }
 
@@ -860,8 +879,9 @@ async function doLogin() {
   const origText = btn.textContent;
   btn.textContent = 'Connexion…'; btn.disabled = true; btn.style.opacity = '0.6';
   try {
-    const r = await fetch('/auth/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const r = await fetch('/auth/web/login', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: u, password: p })
     });
     if (!r.ok) {
@@ -870,53 +890,70 @@ async function doLogin() {
       btn.textContent = origText; btn.disabled = false; btn.style.opacity = '';
       return;
     }
-    const d = await r.json(); tok = d.accesstoken;
-    // Nouvelle connexion : on ne réutilise jamais un déverrouillage admin
-    // laissé par un autre compte dans le même onglet.
+    // Aucun jeton n'est renvoyé au JavaScript : la session est en cookie
+    // HttpOnly + refresh silencieux via /auth/web/refresh.
     resetAdminGate();
-    // Le jeton est aussi posé en cookie HttpOnly par le serveur : on ne
-    // conserve rien dans localStorage (protection contre les XSS).
     localStorage.removeItem('ask_tok');
     boot();
   } catch (err) {
-    e.textContent = 'Erreur réseau — serveur inaccessible';
+    e.textContent = 'Erreur réseau - serveur inaccessible';
     btn.textContent = origText; btn.disabled = false; btn.style.opacity = '';
   }
 }
 
 let loggingOut = false;
+
+function clearLocalSession(clearQueue) {
+  try {
+    aud.pause();
+    aud.removeAttribute('src');
+    aud.load();
+  } catch (_) {}
+  localStorage.removeItem('ask_tok');
+  if (clearQueue) localStorage.removeItem('ask_queue');
+  streamTok = null; streamTokExp = 0; streamTokPromise = null;
+  clearInterval(streamTokTimer); streamTokTimer = null;
+  clearInterval(sessionRefreshTimer); sessionRefreshTimer = null;
+  triedStreamRefresh = false;
+  cur = null; Q = []; Qi = -1; playedStack = []; lyData = null;
+  songs = []; albums = []; artists = []; pls = []; favs = new Set();
+  songsQid = null; songsRendered = 0;
+  for (const k of Object.keys(QR)) delete QR[k];
+  closeAdminGate();
+  closeLyrics(); closeCtx(); toggleQueue(false);
+  document.getElementById('login').style.display = 'flex';
+  document.getElementById('app').style.display = 'none';
+}
+
+function expireSessionLocal() {
+  // 401 isolé après échec du refresh : on vide l'état local sans appel
+  // /auth/logout (pas de révocation des autres appareils, TR-02) et sans
+  // supprimer la file d'attente (AUTH-03).
+  const login = document.getElementById('login');
+  if (login && login.style.display !== 'flex') clearLocalSession(false);
+}
+
 async function doLogout() {
   if (loggingOut) return;
   loggingOut = true;
+  let ok = false;
   try {
-    // Révoque la session côté serveur (invalide tous les jetons du compte).
-    await fetch('/auth/logout', {
-      method: 'POST',
-      ...(tok ? { headers: { 'Authorization': 'Bearer ' + tok } } : {}),
-    }).catch(() => {});
-    // Ferme aussi la session de console (cookie HttpOnly côté serveur).
-    await fetch('/auth/admin/lock', { method: 'POST' }).catch(() => {});
+    // keepalive : la requête survit à la fermeture de l'onglet.
+    const r = await fetch('/auth/logout', {
+      method: 'POST', credentials: 'same-origin', keepalive: true
+    });
+    ok = r.ok || r.status === 401;
+  } catch (_) {
+    ok = false;
+  }
+  if (!ok) {
+    loggingOut = false;
+    toast('Déconnexion non confirmée — la session peut encore être active. Réessayez.');
+    return;
+  }
+  try {
+    clearLocalSession(true);
   } finally {
-    // Arrête la lecture et libère la source : le son ne doit pas continuer
-    // après la déconnexion.
-    try {
-      aud.pause();
-      aud.removeAttribute('src');
-      aud.load();
-    } catch (_) {}
-    localStorage.removeItem('ask_tok');
-    localStorage.removeItem('ask_queue');
-    tok = null; streamTok = null; streamTokExp = 0;
-    streamTokPromise = null;
-    clearInterval(streamTokTimer); streamTokTimer = null;
-    cur = null; Q = []; Qi = -1; playedStack = []; lyData = null;
-    songs = []; albums = []; artists = []; pls = []; favs = new Set();
-    songsQid = null; songsRendered = 0;
-    for (const k of Object.keys(QR)) delete QR[k];
-    closeAdminGate();
-    closeLyrics(); closeCtx(); toggleQueue(false);
-    document.getElementById('login').style.display = 'flex';
-    document.getElementById('app').style.display = 'none';
     loggingOut = false;
   }
 }
@@ -938,7 +975,7 @@ async function boot() {
   // de toute façon les comptes `user` sur les routes admin).
   const me = await api('/auth/user');
   if (!me) {
-    // `api()` a déjà déclenché doLogout() sur 401.
+    // `api()` a déjà expiré la session localement (sans révocation globale).
     document.getElementById('login').style.display = 'flex';
     document.getElementById('app').style.display = 'none';
     return;
@@ -961,6 +998,14 @@ async function boot() {
   clearInterval(streamTokTimer);
   streamTokTimer = setInterval(
     () => ensureStreamToken(true).catch(() => {}),
+    10 * 60 * 1000
+  );
+  // Rafraîchit silencieusement la session (cookie refresh HttpOnly) avant
+  // l'expiration de l'access token (15 min) : la session reste active sans
+  // jamais exposer de jeton au JavaScript (AUTH-03).
+  clearInterval(sessionRefreshTimer);
+  sessionRefreshTimer = setInterval(
+    () => { refreshSession().catch(() => {}); },
     10 * 60 * 1000
   );
 }
@@ -1098,7 +1143,7 @@ const agCapture = initComboCapture(
 // ── ADMIN GATE (combinaison + MFA) ─────────────────────────────────
 async function openAdminPanel() {
   // Cookie de console encore valide ? On va directement au panneau dédié.
-  const r = await fetch('/auth/admin/console').catch(() => null);
+  const r = await authFetch('/auth/admin/console').catch(() => null);
   if (r?.ok) { window.location.href = '/admin'; return; }
 
   showAdminGateStep('secret');
@@ -1168,21 +1213,28 @@ async function submitAdminSecret() {
   if (!code) { setAgError('ag-error', 'Appuie sur ta combinaison.'); return; }
   setAgError('ag-error', '');
 
-  const r = await fetch('/auth/admin/unlock', {
+  const r = await authFetch('/auth/admin/unlock', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(tok ? { 'Authorization': 'Bearer ' + tok } : {}) },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code })
   }).catch(() => null);
   const data = r ? await r.json().catch(() => null) : null;
 
   if (!r || !r.ok) {
-    if (r?.status === 401) { doLogout(); return; }
+    if (r?.status === 401) {
+      // Session expirée après échec du refresh : ne jamais révoquer les
+      // autres appareils ni vider la file d'attente sur ce 401 (TR-02).
+      expireSessionLocal();
+      const le = document.getElementById('lerr');
+      if (le) le.textContent = 'Session expirée. Reconnectez-vous.';
+      return;
+    }
     // 404 volontairement générique : on vérifie d'abord que la session du
     // lecteur est encore valide. Si le cookie d'accès a expiré, on repart
     // proprement vers la connexion au lieu d'accuser la combinaison.
-    const me = await fetch('/auth/user').catch(() => null);
+    const me = await authFetch('/auth/user').catch(() => null);
     if (me && me.status === 401) {
-      await doLogout();
+      expireSessionLocal();
       const le = document.getElementById('lerr');
       if (le) le.textContent = 'Session expirée. Reconnectez-vous avant d’ouvrir l’administration.';
       return;
@@ -1236,7 +1288,7 @@ async function submitAdminMfa() {
   }
   setAgError('ag-mfa-error', '');
 
-  const r = await fetch('/auth/admin/mfa', {
+  const r = await authFetch('/auth/admin/mfa', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ challenge: adminChallenge, code })
@@ -1786,6 +1838,7 @@ async function loadTrack(s, remember = true) {
   }
   cur = s;
   triedTranscode = false;
+  triedStreamRefresh = false;
   const h = s.trackhash || s.hash;
 
   // Réinitialise immédiatement la progression : l'ancienne position ne doit
@@ -1801,7 +1854,13 @@ async function loadTrack(s, remember = true) {
   } else {
     await ensureStreamToken().catch(() => {});
     if (seq !== loadSeq) return; // une autre piste a été chargée entre-temps
-    aud.src = streamUrl(h, 0);
+    const src = streamUrl(h, 0);
+    if (!src) {
+      toast('Session expirée - reconnexion nécessaire.');
+      updIco(false);
+      return;
+    }
+    aud.src = src;
   }
 
   document.getElementById('ptit').textContent = s.title || '—';
@@ -1816,7 +1875,7 @@ async function loadTrack(s, remember = true) {
   document.title = `${s.title} - Askaria`;
   updPfav(); lyData = null; lastLyi = -1;
   document.getElementById('lylines').innerHTML = '<div class="lymsg">Chargement des paroles…</div>';
-  loadLy(h, s.filepath, seq);
+  loadLy(h, seq);
   updateMediaSession(s);
   renderQueue();
   saveQueueState();
@@ -1994,24 +2053,51 @@ async function _onTrackEnd() {
   updIco(false);
 }
 
-aud.addEventListener('error', () => {
+aud.addEventListener('error', async () => {
   const err = aud.error;
   if (!err || err.code === 1 /* MEDIA_ERR_ABORTED */) return;
-  if (cur && !cur.is_deezer && !triedTranscode) {
-    triedTranscode = true;
-    toast('Format non lisible — passage en MP3…');
+  if (cur && !cur.is_deezer) {
     const h = cur.trackhash || cur.hash;
-    aud.src = streamUrl(h, 320);
-    aud.play().catch(() => {});
-    return;
+    // Jeton média expiré / session à renouveler : refresh silencieux puis
+    // rechargement du src en conservant la position (SEC-02, AUTH-03).
+    if (!triedStreamRefresh) {
+      triedStreamRefresh = true;
+      const resumeAt = aud.currentTime || 0;
+      const wasPlaying = !aud.paused;
+      const tok = await ensureStreamToken(true).catch(() => null);
+      const src = tok ? streamUrl(h, triedTranscode ? 320 : 0) : '';
+      if (!src) {
+        toast('Session expirée — reconnectez-vous.');
+        updIco(false);
+        return;
+      }
+      aud.src = src;
+      aud.addEventListener('loadedmetadata', () => {
+        if (resumeAt > 0) { try { aud.currentTime = resumeAt; } catch (_) {} }
+        if (wasPlaying) aud.play().catch(() => {});
+      }, { once: true });
+      aud.load();
+      if (wasPlaying) aud.play().catch(() => {});
+      return;
+    }
+    if (!triedTranscode) {
+      triedTranscode = true;
+      toast('Format non lisible — passage en MP3…');
+      const src = streamUrl(h, 320);
+      if (src) {
+        aud.src = src;
+        aud.play().catch(() => {});
+      }
+      return;
+    }
   }
   toast('Erreur de lecture (' + (err?.code || '?') + ')');
   updIco(false);
 });
 
 // ── LYRICS ─────────────────────────────────────────────────────────
-async function loadLy(h, fp, seq) {
-  const d = await post('/lyrics', { trackhash: h, filepath: fp || '' });
+async function loadLy(h, seq) {
+  const d = await post('/lyrics', { trackhash: h });
   // Une réponse lente pour l'ancienne piste ne doit jamais écraser les
   // paroles de la piste courante.
   if (seq !== undefined && seq !== loadSeq) return;
@@ -2346,14 +2432,14 @@ async function saveProfile() {
     birth_date: document.getElementById('pf-birth').value || null,
     bio:        document.getElementById('pf-bio').value.trim() || null,
   };
-  const r = await fetch('/users/me', {
+  const r = await authFetch('/users/me', {
     method: 'PATCH',
-    headers: {'Content-Type':'application/json', ...(tok ? {'Authorization':'Bearer '+tok} : {})},
+    headers: {'Content-Type':'application/json'},
     body: JSON.stringify(body)
   });
   const d = await r.json().catch(() => null);
   if (!r.ok) {
-    if (r.status === 401) { doLogout(); return; }
+    if (r.status === 401) { expireSessionLocal(); return; }
     toast(d?.detail || 'Erreur lors de la mise à jour du profil');
     return;
   }
@@ -2372,14 +2458,14 @@ async function changePwd() {
   if (!curr || !nw) { toast('Remplissez tous les champs'); return; }
   if (nw !== conf)  { toast('Les mots de passe ne correspondent pas'); return; }
   if (nw.length < 6){ toast('Minimum 6 caractères'); return; }
-  const r = await fetch('/users/me/password', {
+  const r = await authFetch('/users/me/password', {
     method: 'POST',
-    headers: {'Content-Type':'application/json', ...(tok ? {'Authorization':'Bearer '+tok} : {})},
+    headers: {'Content-Type':'application/json'},
     body: JSON.stringify({current_password: curr, new_password: nw})
   });
   const d = await r.json().catch(() => null);
   if (!r.ok) {
-    if (r.status === 401) { doLogout(); return; }
+    if (r.status === 401) { expireSessionLocal(); return; }
     toast(d?.detail || 'Erreur lors du changement de mot de passe');
     return;
   }
@@ -2394,9 +2480,9 @@ async function uploadAvatar(input) {
   const file = input.files[0];
   if (file.size > 5 * 1024 * 1024) { toast('Image trop grande (max 5MB)'); return; }
   const buf = await file.arrayBuffer();
-  const r = await fetch('/users/me/avatar', {
+  const r = await authFetch('/users/me/avatar', {
     method: 'POST',
-    headers: {'Content-Type':'application/octet-stream', ...(tok ? {'Authorization':'Bearer '+tok} : {})},
+    headers: {'Content-Type':'application/octet-stream'},
     body: buf
   });
   if (r.ok && curUser) {
@@ -2477,9 +2563,9 @@ function makeDraggable(container, playlistId) {
       row.style.outline = '';
       const toIdx = idx;
       if (_dragIdx === null || _dragIdx === toIdx) return;
-      const r = await fetch('/playlists/' + playlistId + '/reorder', {
+      const r = await authFetch('/playlists/' + playlistId + '/reorder', {
         method: 'POST',
-        headers: {'Content-Type':'application/json', ...(tok ? {'Authorization':'Bearer '+tok} : {})},
+        headers: {'Content-Type':'application/json'},
         body: JSON.stringify({old_index: _dragIdx, new_index: toIdx})
       }).catch(() => null);
       if (!r || !r.ok) { toast('Impossible de déplacer ce titre'); return; }
@@ -2516,12 +2602,21 @@ window.addEventListener('load', async () => {
   // On le supprime systématiquement, l'authentification passe désormais par
   // le cookie HttpOnly posé à la connexion.
   localStorage.removeItem('ask_tok');
-  tok = null;
-  const r = await fetch('/auth/user').catch(() => null);
-  if (r && r.ok) { boot(); return; }
+  try {
+    const r = await authFetch('/auth/user');
+    if (r && r.ok) { boot(); return; }
+  } catch (_) {}
+  // Coque vide si le réseau tombe au démarrage : afficher la connexion.
   resetAdminGate();
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then(regs => {
+    for (const reg of regs) {
+      if (reg.scope.endsWith('/static/')) reg.unregister().catch(() => {});
+    }
+  }).catch(() => {});
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+}
 
 </script>
 </body>

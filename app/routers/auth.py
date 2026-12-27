@@ -10,8 +10,9 @@ import jwt
 import secrets
 import hashlib
 import hmac
+import ipaddress
 
-from ..database import get_db, User, PasswordResetCode
+from ..database import get_db, User, PasswordResetCode, AdminMfaChallenge
 from ..config import settings
 from ..mailer import send_recovery_email
 from ..rate_limit import enforce_rate_limit, reset_rate_limit
@@ -21,12 +22,14 @@ from ..admin_security import (
     new_mfa_seed,
     otpauth_url,
     verify_totp,
+    verify_totp_counter,
     verify_unlock_code,
 )
 
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
 ACCESS_COOKIE = "askaria_access"
+REFRESH_COOKIE = "askaria_refresh"
 
 
 # ── Rate limiting & Client IP (Compatible Reverse Proxy) ─────────────────────
@@ -35,16 +38,44 @@ ACCESS_COOKIE = "askaria_access"
 _LAST_SEEN_INTERVAL = 60
 
 
+def _is_loopback_host(host: str) -> bool:
+    host = (host or "").strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_trusted_proxy_peer(peer: str) -> bool:
+    """Vrai uniquement si le pair TCP figure dans TRUSTED_PROXIES."""
+    if not settings.TRUST_PROXY_HEADERS:
+        return False
+    try:
+        addr = ipaddress.ip_address((peer or "").strip())
+    except ValueError:
+        return False
+    for entry in settings.trusted_proxies_list:
+        try:
+            if addr in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _get_client_ip(request: Request) -> str:
-    """Extrait la véritable IP client en tenant compte des reverse proxies si activé."""
-    if settings.TRUST_PROXY_HEADERS:
+    """IP client : en-têtes de proxy acceptés seulement depuis TRUSTED_PROXIES."""
+    peer = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy_peer(peer):
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
             return forwarded.split(",")[0].strip()
         real_ip = request.headers.get("x-real-ip")
         if real_ip:
             return real_ip.strip()
-    return request.client.host if request.client else "unknown"
+    return peer
 
 
 async def _check_rate_limit(db: AsyncSession, ip: str) -> None:
@@ -65,6 +96,8 @@ async def _check_rate_limit(db: AsyncSession, ip: str) -> None:
 class LoginRequest(BaseModel):
     username: str   # peut contenir un username OU une adresse email
     password: str
+    # Le panneau admin demande une connexion réservée au rôle admin.
+    admin_only: bool = False
 
 class TokenResponse(BaseModel):
     accesstoken: str
@@ -79,11 +112,12 @@ class RefreshRequest(BaseModel):
 def create_token(user_id: int, token_type: str = "access",
                  token_version: int = 0) -> str:
     now = datetime.utcnow()
-    expire = now + (
-        timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-        if token_type == "access"
-        else timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    )
+    if token_type == "access":
+        expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    elif token_type == "stream":
+        expire = now + timedelta(minutes=settings.STREAM_TOKEN_EXPIRE_MINUTES)
+    else:
+        expire = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     return jwt.encode(
         {
             "sub": str(user_id),
@@ -111,6 +145,7 @@ def _create_admin_token(
         "exp": now + timedelta(minutes=minutes),
         "iat": int(now.timestamp()),
         "ver": int(user.token_version or 0),
+        "cver": int(user.console_version or 0),
         **(extra or {}),
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
@@ -125,22 +160,11 @@ def decode_token(token: str) -> Optional[dict]:
         raise HTTPException(status_code=401, detail="Token invalide")
 
 
-async def _resolve_user(
-    credentials: Optional[HTTPAuthorizationCredentials],
-    token: Optional[str],
+async def _user_from_valid_token(
+    raw_token: str,
     db: AsyncSession,
     allowed_types: tuple,
-    request: Optional[Request] = None,
 ) -> User:
-    raw_token = None
-    if credentials:
-        raw_token = credentials.credentials
-    elif token:
-        raw_token = token
-    elif request is not None:
-        # Jeton d'accès posé en cookie HttpOnly à la connexion : le JavaScript
-        # ne peut pas le lire (protection XSS), mais le navigateur l'envoie.
-        raw_token = (request.cookies.get(ACCESS_COOKIE) or "").strip() or None
     if not raw_token:
         raise HTTPException(status_code=401, detail="Non authentifie")
 
@@ -148,7 +172,10 @@ async def _resolve_user(
     if payload.get("type") not in allowed_types:
         raise HTTPException(status_code=401, detail="Token invalide")
 
-    user_id = int(payload["sub"])
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token invalide")
 
     user = await db.get(User, user_id)
     if not user or not user.is_active:
@@ -177,13 +204,15 @@ async def _resolve_user(
 async def get_current_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db)
 ) -> User:
-    # Un token de type `stream` (15 min, destiné aux URLs audio) ne doit
-    # JAMAIS ouvrir les routes API classiques : un lien partagé donnerait
-    # sinon un accès complet au compte.
-    return await _resolve_user(credentials, token, db, ("access",), request)
+    """Routes API : Bearer (natifs) ou cookie HttpOnly — jamais ?token=."""
+    if credentials and credentials.credentials:
+        return await _user_from_valid_token(credentials.credentials, db, ("access",))
+    cookie = (request.cookies.get(ACCESS_COOKIE) or "").strip()
+    if cookie:
+        return await _user_from_valid_token(cookie, db, ("access",))
+    raise HTTPException(status_code=401, detail="Non authentifie")
 
 
 async def get_stream_user(
@@ -192,12 +221,33 @@ async def get_stream_user(
     token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db)
 ) -> User:
-    """Comme `get_current_user`, mais accepte aussi les tokens `stream`.
+    """Routes média : Bearer/cookie (access) ou jeton média `stream` en query.
 
-    À réserver aux routes de lecture média (/stream, /file, /download,
-    /waveform) qui reçoivent le token en query string.
+    Le cookie same-origin est essayé avant le jeton d'URL : un ancien jeton
+    expiré dans l'URL ne doit jamais masquer une session cookie valide. Le
+    query n'accepte QUE les jetons `stream` (15 min), jamais un access token.
     """
-    return await _resolve_user(credentials, token, db, ("access", "stream"), request)
+    last_error: Optional[HTTPException] = None
+    candidates = []
+    # Cookie same-origin d'abord : un ancien jeton expiré dans l'URL ne doit
+    # jamais masquer une session web valide (SEC-02).
+    cookie = (request.cookies.get(ACCESS_COOKIE) or "").strip()
+    if cookie:
+        candidates.append((cookie, ("access",)))
+    if credentials and credentials.credentials:
+        candidates.append((credentials.credentials, ("access", "stream")))
+    if token:
+        candidates.append((token, ("stream",)))
+
+    for raw, allowed in candidates:
+        try:
+            return await _user_from_valid_token(raw, db, allowed)
+        except HTTPException as exc:
+            last_error = exc
+
+    if last_error is not None:
+        raise last_error
+    raise HTTPException(status_code=401, detail="Non authentifie")
 
 
 # ── Administration : jeton de console uniquement ──────────────────────────────
@@ -249,6 +299,8 @@ async def validate_console_token(raw_token: str, db: AsyncSession) -> Optional[U
         return None
     if int(payload.get("ver", 0)) != int(user.token_version or 0):
         return None
+    if int(payload.get("cver", 0)) != int(user.console_version or 0):
+        return None
     return user
 
 
@@ -265,17 +317,19 @@ async def require_admin_console(
 async def _admin_gate_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Admet un jeton `access` d'admin pour le déverrouillage, sinon 404.
-
-    `request` est transmis à `_resolve_user` pour accepter le cookie HttpOnly
-    `askaria_access` : depuis le passage de la session au cookie, le lecteur
-    n'a plus de jeton en mémoire après un rechargement de page.
-    """
+    """Admet un jeton `access` d'admin pour le déverrouillage, sinon 404."""
     try:
-        user = await _resolve_user(credentials, token, db, ("access",), request)
+        if credentials and credentials.credentials:
+            user = await _user_from_valid_token(
+                credentials.credentials, db, ("access",)
+            )
+        else:
+            cookie = (request.cookies.get(ACCESS_COOKIE) or "").strip()
+            if not cookie:
+                raise HTTPException(status_code=401, detail="Non authentifie")
+            user = await _user_from_valid_token(cookie, db, ("access",))
     except HTTPException:
         raise _not_found()
     if user.role != "admin":
@@ -286,27 +340,52 @@ async def _admin_gate_user(
 def _is_https(request: Request) -> bool:
     if request.url.scheme == "https":
         return True
-    if settings.TRUST_PROXY_HEADERS:
+    peer = request.client.host if request.client else ""
+    if _is_trusted_proxy_peer(peer):
         proto = request.headers.get("x-forwarded-proto", "")
         return proto.split(",")[0].strip().lower() == "https"
     return False
 
 
-def set_access_cookie(response: Response, request: Request, token: str) -> None:
-    """Pose le jeton d'accès en cookie HttpOnly (session du lecteur).
+def _cookie_secure(request: Request) -> bool:
+    """Secure par défaut ; HTTP loopback/dev ou ALLOW_INSECURE_HTTP explicite."""
+    if _is_https(request):
+        return True
+    peer = request.client.host if request.client else ""
+    if _is_loopback_host(peer):
+        return False
+    return not settings.ALLOW_INSECURE_HTTP
 
-    Utilisé par la connexion classique et par l'acceptation d'une invitation,
-    pour que le lecteur reconnaisse immédiatement le nouveau compte.
-    """
+
+def set_access_cookie(response: Response, request: Request, token: str) -> None:
+    """Pose le jeton d'accès en cookie HttpOnly (session du lecteur)."""
     response.set_cookie(
         ACCESS_COOKIE,
         token,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         httponly=True,
         samesite="lax",
-        secure=_is_https(request),
+        secure=_cookie_secure(request),
         path="/",
     )
+
+
+def set_refresh_cookie(response: Response, request: Request, token: str) -> None:
+    """Cookie de rafraîchissement HttpOnly, limité à /auth."""
+    response.set_cookie(
+        REFRESH_COOKIE,
+        token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        httponly=True,
+        samesite="strict",
+        secure=_cookie_secure(request),
+        path="/auth",
+    )
+
+
+def clear_session_cookies(response: Response) -> None:
+    response.delete_cookie(ACCESS_COOKIE, path="/")
+    response.delete_cookie(REFRESH_COOKIE, path="/auth")
 
 
 def _set_console_cookie(response: Response, request: Request, token: str) -> None:
@@ -321,7 +400,7 @@ def _set_console_cookie(response: Response, request: Request, token: str) -> Non
         max_age=settings.ADMIN_CONSOLE_TTL_MINUTES * 60,
         httponly=True,
         samesite="strict",
-        secure=_is_https(request),
+        secure=_cookie_secure(request),
         path="/",
     )
 
@@ -331,25 +410,51 @@ def _clear_console_cookie(response: Response) -> None:
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
-@router.post("/login", response_model=TokenResponse)
-async def login(req: LoginRequest, request: Request, response: Response,
-                db: AsyncSession = Depends(get_db)):
-    # Rate limiting par IP (compatible Reverse Proxy)
+def _public_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "can_download": user.can_download,
+    }
+
+
+_DUMMY_BCRYPT_HASH: Optional[str] = None
+
+
+def _dummy_bcrypt_hash() -> str:
+    """Hash factice pour égaliser le coût bcrypt quand le compte n'existe pas."""
+    global _DUMMY_BCRYPT_HASH
+    if _DUMMY_BCRYPT_HASH is None:
+        _DUMMY_BCRYPT_HASH = bcrypt.hashpw(
+            b"askaria-timing-dummy-password", bcrypt.gensalt()
+        ).decode()
+    return _DUMMY_BCRYPT_HASH
+
+
+def _check_password(password: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    except (ValueError, TypeError):
+        return False
+
+
+async def _authenticate_login(
+    req: LoginRequest, request: Request, db: AsyncSession
+) -> User:
+    """Vérifie les identifiants sans énumération par timing ni par message."""
     client_ip = _get_client_ip(request)
     await _check_rate_limit(db, client_ip)
 
     identifier = req.username.strip()
-
     if settings.REQUIRE_EMAIL_LOGIN:
-        # Mode final : uniquement par email
-        if '@' not in identifier:
+        if "@" not in identifier:
             raise HTTPException(
                 status_code=400,
-                detail="Veuillez utiliser votre adresse email pour vous connecter."
+                detail="Veuillez utiliser votre adresse email pour vous connecter.",
             )
         result = await db.execute(select(User).where(User.email == identifier))
     else:
-        # Mode transition : email OU username
         result = await db.execute(
             select(User).where(
                 or_(User.username == identifier, User.email == identifier)
@@ -357,28 +462,82 @@ async def login(req: LoginRequest, request: Request, response: Response,
         )
 
     user = result.scalar_one_or_none()
-    if not user or not bcrypt.checkpw(req.password.encode(), user.password.encode()):
+    if user is None:
+        _check_password(req.password, _dummy_bcrypt_hash())
         raise HTTPException(status_code=401, detail="Identifiants incorrects")
-    if not user.is_active:
-        raise HTTPException(status_code=403, detail="Compte desactive")
 
-    # Login reussi : reinitialiser le compteur
+    password_ok = _check_password(req.password, user.password)
+    if not password_ok or not user.is_active:
+        # Même réponse pour mot de passe faux et compte désactivé.
+        raise HTTPException(status_code=401, detail="Identifiants incorrects")
+
     await reset_rate_limit(db, f"login:{client_ip}")
+    return user
 
+
+@router.post("/login", response_model=TokenResponse)
+async def login(req: LoginRequest, request: Request, response: Response,
+                db: AsyncSession = Depends(get_db)):
+    """Connexion des clients natifs : renvoie les jetons (flux Bearer)."""
+    user = await _authenticate_login(req, request, db)
     access_token = create_token(user.id, "access", user.token_version)
-    # Le lecteur web s'appuie sur ce cookie HttpOnly : le jeton n'est plus
-    # stocké dans localStorage, donc illisible par un script injecté (XSS).
-    set_access_cookie(response, request, access_token)
-
+    refresh_token = create_token(user.id, "refresh", user.token_version)
+    # Pas de cookie ici : le web passe exclusivement par /auth/web/login
+    # (cookies HttpOnly sans jeton lisible par le JavaScript, AUTH-01).
     return TokenResponse(
         accesstoken=access_token,
-        refreshtoken=create_token(user.id, "refresh", user.token_version),
-        user={"id": user.id, "username": user.username, "role": user.role, "can_download": user.can_download}
+        refreshtoken=refresh_token,
+        user=_public_user(user),
     )
+
+
+@router.post("/web/login")
+async def web_login(req: LoginRequest, request: Request, response: Response,
+                    db: AsyncSession = Depends(get_db)):
+    """Connexion du lecteur web : cookies HttpOnly uniquement, aucun jeton en JSON."""
+    user = await _authenticate_login(req, request, db)
+    if req.admin_only and user.role != "admin":
+        raise HTTPException(status_code=401, detail="Identifiants incorrects")
+    set_access_cookie(response, request,
+                      create_token(user.id, "access", user.token_version))
+    set_refresh_cookie(response, request,
+                       create_token(user.id, "refresh", user.token_version))
+    return {"ok": True, "user": _public_user(user)}
+
+
+@router.post("/web/refresh")
+async def web_refresh(request: Request, response: Response,
+                      db: AsyncSession = Depends(get_db)):
+    """Rafraîchit silencieusement la session web à partir du cookie refresh."""
+    raw = (request.cookies.get(REFRESH_COOKIE) or "").strip()
+    if not raw:
+        raise HTTPException(status_code=401, detail="Session expirée")
+    try:
+        payload = decode_token(raw)
+    except HTTPException:
+        raise HTTPException(status_code=401, detail="Session expirée")
+    if payload.get("type") != "refresh":
+        raise HTTPException(status_code=401, detail="Session expirée")
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Session expirée")
+    user = await db.get(User, user_id)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Session expirée")
+    if int(payload.get("ver", 0)) != int(user.token_version or 0):
+        raise HTTPException(status_code=401, detail="Session expirée")
+
+    set_access_cookie(response, request,
+                      create_token(user.id, "access", user.token_version))
+    set_refresh_cookie(response, request,
+                       create_token(user.id, "refresh", user.token_version))
+    return {"ok": True, "user": _public_user(user)}
 
 
 @router.post("/refresh")
 async def refresh_token(req: RefreshRequest, db: AsyncSession = Depends(get_db)):
+    """Rafraîchissement des clients natifs (jeton refresh dans le corps)."""
     payload = decode_token(req.token)
     if payload.get("type") != "refresh":
         raise HTTPException(status_code=401, detail="Token de refresh invalide")
@@ -464,17 +623,40 @@ async def admin_gate_status(user: User = Depends(_admin_gate_user)):
     }
 
 
+async def _issue_mfa_challenge(
+    db: AsyncSession, user: User, *, setup: bool
+) -> str:
+    """Crée un challenge usage unique (AUTH-06) et retourne le JWT associé."""
+    now = datetime.utcnow()
+    jti = secrets.token_urlsafe(24)
+    db.add(AdminMfaChallenge(
+        jti=jti,
+        user_id=user.id,
+        created_at=now,
+        expires_at=now + timedelta(
+            minutes=settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES
+        ),
+    ))
+    await db.commit()
+    return _create_admin_token(
+        user,
+        "admin_mfa",
+        settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES,
+        {
+            "setup": setup,
+            "seed_fp": mfa_seed_fingerprint(user.id, user.mfa_seed),
+            "jti": jti,
+        },
+    )
+
+
 @router.post("/admin/unlock")
 async def admin_unlock(
     req: AdminUnlockRequest,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(_admin_gate_user),
 ):
-    """Vérifie la combinaison secrète, puis prépare le challenge MFA.
-
-    Un compte non-admin est arrêté par `_admin_gate_user` (404) avant même
-    d'atteindre cette fonction : aucun secret MFA n'est généré pour lui.
-    """
+    """Vérifie la combinaison secrète, puis prépare le challenge MFA."""
     if not settings.admin_unlock_configured:
         raise HTTPException(
             status_code=503,
@@ -509,38 +691,31 @@ async def admin_unlock(
                     "python -m app.cli reset-mfa <username>"
                 ),
             )
-        challenge = _create_admin_token(
-            user,
-            "admin_mfa",
-            settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES,
-            {
-                "setup": False,
-                "seed_fp": mfa_seed_fingerprint(user.id, user.mfa_seed),
-            },
-        )
+        challenge = await _issue_mfa_challenge(db, user, setup=False)
         return {
             "mfa_required": True,
             "challenge": challenge,
             "expires_in": settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES * 60,
         }
 
-    # Premier déverrouillage : enrôlement TOTP. La graine est conservée si un
-    # enrôlement précédent a été interrompu (le même QR code reste valable).
+    # Enrôlement TOTP : le secret n'est affiché qu'une seule fois (AUTH-05).
+    if user.mfa_setup_emitted:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Enrôlement MFA déjà initié. Pour réafficher un nouveau secret, "
+                "réinitialisez-la : python -m app.cli reset-mfa <username>"
+            ),
+        )
+
     if not user.mfa_seed:
         user.mfa_seed = new_mfa_seed()
-        await db.commit()
-        await db.refresh(user)
+    user.mfa_setup_emitted = True
+    await db.commit()
+    await db.refresh(user)
 
     secret = derive_totp_secret(user.id, user.mfa_seed)
-    challenge = _create_admin_token(
-        user,
-        "admin_mfa",
-        settings.ADMIN_MFA_CHALLENGE_TTL_MINUTES,
-        {
-            "setup": True,
-            "seed_fp": mfa_seed_fingerprint(user.id, user.mfa_seed),
-        },
-    )
+    challenge = await _issue_mfa_challenge(db, user, setup=True)
     return {
         "mfa_setup_required": True,
         "challenge": challenge,
@@ -591,20 +766,71 @@ async def admin_mfa(
     ):
         raise _admin_mfa_error()
 
+    jti = str(payload.get("jti") or "")
+    now = datetime.utcnow()
+    challenge = None
+    if jti:
+        challenge = (await db.execute(
+            select(AdminMfaChallenge).where(AdminMfaChallenge.jti == jti)
+        )).scalar_one_or_none()
+    if (
+        challenge is None
+        or challenge.user_id != user.id
+        or challenge.used_at is not None
+        or challenge.expires_at <= now
+    ):
+        raise _admin_mfa_error()
+
     await _check_admin_mfa_rate(db, user.id)
 
     secret = derive_totp_secret(user.id, user.mfa_seed)
-    if not verify_totp(secret, req.code or ""):
+    counter = verify_totp_counter(secret, req.code or "")
+    if counter is None:
+        raise _admin_mfa_error()
+
+    if (
+        user.mfa_last_totp_counter is not None
+        and counter <= int(user.mfa_last_totp_counter)
+    ):
+        # Rejeu d'un code TOTP déjà consommé (AUTH-08).
         raise _admin_mfa_error()
 
     is_setup = bool(payload.get("setup"))
-    if is_setup:
-        if not user.mfa_enabled:
-            user.mfa_enabled = True
-            await db.commit()
-    elif not user.mfa_enabled:
+    if not is_setup and not user.mfa_enabled:
         # Le challenge de connexion n'est valable que si la MFA est active.
         raise _admin_mfa_error()
+
+    # Consommation atomique du challenge + mémorisation du compteur TOTP.
+    res = await db.execute(
+        update(AdminMfaChallenge)
+        .where(
+            AdminMfaChallenge.id == challenge.id,
+            AdminMfaChallenge.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    if res.rowcount != 1:
+        await db.rollback()
+        raise _admin_mfa_error()
+
+    values = {"mfa_last_totp_counter": counter}
+    if is_setup and not user.mfa_enabled:
+        values["mfa_enabled"] = True
+    res = await db.execute(
+        update(User)
+        .where(
+            User.id == user.id,
+            or_(
+                User.mfa_last_totp_counter.is_(None),
+                User.mfa_last_totp_counter < counter,
+            ),
+        )
+        .values(**values)
+    )
+    if res.rowcount != 1:
+        await db.rollback()
+        raise _admin_mfa_error()
+    await db.commit()
 
     await reset_rate_limit(db, f"admin-mfa:{user.id}")
 
@@ -657,8 +883,14 @@ async def admin_console_info(
 
 
 @router.post("/admin/lock")
-async def admin_lock(response: Response):
-    """Ferme la session de console en effaçant le cookie HttpOnly."""
+async def admin_lock(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_admin_console),
+):
+    """Ferme la session de console et révoque tous ses jetons (AUTH-07)."""
+    user.console_version = (user.console_version or 0) + 1
+    await db.commit()
     _clear_console_cookie(response)
     return {"ok": True}
 
@@ -688,7 +920,8 @@ async def admin_change_password(
     # devra se reconnecter avec son nouveau mot de passe.
     user.token_version = (user.token_version or 0) + 1
     await db.commit()
-    response.delete_cookie(ACCESS_COOKIE, path="/")
+    clear_session_cookies(response)
+    _clear_console_cookie(response)
     return {"ok": True, "message": "Mot de passe modifié. Reconnectez-vous."}
 
 
@@ -1018,14 +1251,52 @@ async def admin_reset_password(
 
 @router.post("/logout")
 async def logout(
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
 ):
-    """Invalide immédiatement tous les tokens actifs de l'utilisateur."""
-    user.token_version = (user.token_version or 0) + 1
-    await db.commit()
-    response.delete_cookie(ACCESS_COOKIE, path="/")
+    """Déconnexion idempotente, y compris avec un jeton expiré (AUTH-02)."""
+    candidates = []
+    authz = request.headers.get("Authorization", "")
+    if authz.lower().startswith("bearer "):
+        candidates.append(authz[7:].strip())
+    for cookie_name in (ACCESS_COOKIE, REFRESH_COOKIE):
+        value = (request.cookies.get(cookie_name) or "").strip()
+        if value:
+            candidates.append(value)
+
+    target: Optional[User] = None
+    for raw in candidates:
+        if not raw:
+            continue
+        try:
+            payload = jwt.decode(
+                raw, settings.SECRET_KEY, algorithms=["HS256"],
+                options={"verify_exp": False},
+            )
+        except jwt.InvalidTokenError:
+            continue
+        if payload.get("type") not in ("access", "refresh", "stream"):
+            continue
+        try:
+            user_id = int(payload["sub"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        user = await db.get(User, user_id)
+        if not user:
+            continue
+        if int(payload.get("ver", 0)) != int(user.token_version or 0):
+            continue
+        target = user
+        break
+
+    if target is not None:
+        target.token_version = (target.token_version or 0) + 1
+        target.console_version = (target.console_version or 0) + 1
+        await db.commit()
+
+    clear_session_cookies(response)
+    _clear_console_cookie(response)
     return {"message": "Deconnecte"}
 
 
@@ -1101,18 +1372,9 @@ async def get_stream_token(user: User = Depends(get_current_user)):
     envoyer de header Authorization.
     Separe du access token principal pour limiter l'exposition.
     """
-    import datetime as dt
-    token = jwt.encode(
-        {
-            "sub": str(user.id),
-            "type": "stream",
-            "exp": dt.datetime.utcnow() + dt.timedelta(minutes=15),
-            "ver": int(user.token_version or 0),
-        },
-        settings.SECRET_KEY,
-        algorithm="HS256",
-    )
-    return {"stream_token": token, "expires_in": 900}
+    ttl_minutes = settings.STREAM_TOKEN_EXPIRE_MINUTES
+    token = create_token(user.id, "stream", user.token_version)
+    return {"stream_token": token, "expires_in": ttl_minutes * 60}
 
 
 @router.get("/pair")

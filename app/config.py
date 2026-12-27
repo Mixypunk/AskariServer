@@ -9,8 +9,15 @@ class Settings(BaseSettings):
 
     # IMPORTANT : generez une vraie cle avec : openssl rand -hex 32
     SECRET_KEY: str = "CHANGE_ME"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7   # 7 jours
+    # Développement local uniquement : autorise SECRET_KEY par défaut.
+    ALLOW_INSECURE_DEV: bool = False
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # Jeton média dédié (query string / <audio>), non réutilisable comme access token.
+    STREAM_TOKEN_EXPIRE_MINUTES: int = 15
+    # Double mode réseau : HTTPS + cookies Secure par défaut ; HTTP hors loopback
+    # n'est accepté que si ALLOW_INSECURE_HTTP=True (cookie Secure conditionnel).
+    ALLOW_INSECURE_HTTP: bool = False
 
     # CORS : separees par des virgules, ex: "https://mon-domaine.duckdns.org,http://localhost:3000"
     # Laisser vide pour autoriser tout (non recommande en production)
@@ -57,7 +64,10 @@ class Settings(BaseSettings):
     # True           = accepte UNIQUEMENT l'email (activer apres migration BDD 003)
     REQUIRE_EMAIL_LOGIN: bool = False
 
-    TRUST_PROXY_HEADERS: bool = True
+    # Proxy : par défaut, aucune confiance aux en-têtes X-Forwarded-*.
+    # Si True, seules les IP/CIDR listées dans TRUSTED_PROXIES sont crues.
+    TRUST_PROXY_HEADERS: bool = False
+    TRUSTED_PROXIES: str = ""
 
     # Rate limiting login (tentatives / fenetre secondes)
     LOGIN_RATE_LIMIT: int = 5
@@ -117,6 +127,10 @@ class Settings(BaseSettings):
         if not self.ALLOWED_ORIGINS.strip():
             return ["*"]
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def trusted_proxies_list(self) -> List[str]:
+        return [p.strip() for p in self.TRUSTED_PROXIES.split(",") if p.strip()]
 
     @property
     def lastfm_enabled(self) -> bool:

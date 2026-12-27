@@ -50,6 +50,26 @@ class User(Base):
     mfa_seed    = Column(String(64), nullable=True)
     mfa_enabled = Column(Boolean, nullable=False, default=False,
                          server_default=text('false'))
+    # Secret TOTP affiché une seule fois : marqueur d'émission + compteur TOTP
+    # déjà utilisé (anti-rejeu AUTH-08).
+    mfa_setup_emitted = Column(Boolean, nullable=False, default=False,
+                               server_default=text('false'))
+    mfa_last_totp_counter = Column(BigInteger, nullable=True)
+    # Incrémenté par /auth/admin/lock : invalide tous les jetons de console.
+    console_version = Column(Integer, nullable=False, default=0,
+                             server_default=text('0'))
+
+
+class AdminMfaChallenge(Base):
+    """Challenge MFA à usage unique (AUTH-06), partagé entre workers."""
+    __tablename__ = "admin_mfa_challenges"
+    id         = Column(Integer, primary_key=True, index=True)
+    jti        = Column(String(64), unique=True, nullable=False, index=True)
+    user_id    = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at    = Column(DateTime, nullable=True)
 
 
 class Artist(Base):
@@ -343,6 +363,18 @@ def _ensure_user_mfa_columns(sync_conn):
     if "mfa_enabled" not in columns:
         sync_conn.execute(sa_text(
             "ALTER TABLE users ADD COLUMN mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+    if "mfa_setup_emitted" not in columns:
+        sync_conn.execute(sa_text(
+            "ALTER TABLE users ADD COLUMN mfa_setup_emitted BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+    if "mfa_last_totp_counter" not in columns:
+        sync_conn.execute(sa_text(
+            "ALTER TABLE users ADD COLUMN mfa_last_totp_counter BIGINT"
+        ))
+    if "console_version" not in columns:
+        sync_conn.execute(sa_text(
+            "ALTER TABLE users ADD COLUMN console_version INTEGER NOT NULL DEFAULT 0"
         ))
 
 

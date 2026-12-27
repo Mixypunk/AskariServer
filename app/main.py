@@ -27,17 +27,20 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     # ── Validation SECRET_KEY ──────────────────────────────────────────────
     if settings.secret_key_is_default:
-        logger.critical(
-            "SECRET_KEY par defaut detectee ! "
-            "Generez une vraie cle : openssl rand -hex 32 "
-            "et ajoutez-la dans le docker-compose sous SECRET_KEY."
+        if not settings.ALLOW_INSECURE_DEV:
+            logger.critical(
+                "SECRET_KEY par defaut detectee ! "
+                "Generez une vraie cle : openssl rand -hex 32 "
+                "et ajoutez-la dans le docker-compose sous SECRET_KEY."
+            )
+            raise RuntimeError(
+                "SECRET_KEY non configuree — arret du serveur. "
+                "Ajoutez une cle generee avec : openssl rand -hex 32 "
+                "(ou ALLOW_INSECURE_DEV=true pour un developpement local uniquement)."
+            )
+        logger.warning(
+            "SECRET_KEY par defaut acceptee uniquement car ALLOW_INSECURE_DEV=true."
         )
-        raise RuntimeError(
-            "SECRET_KEY non configuree — arret du serveur. "
-            "Ajoutez une cle generee avec : openssl rand -hex 32"
-        )
-        # En dev on continue, en prod on pourrait lever une exception
-        # raise RuntimeError("SECRET_KEY non configuree")
 
     if not settings.admin_unlock_configured:
         logger.warning(
@@ -72,6 +75,41 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+# ── Réseau : double mode explicite (SEC-10 / SEC-11) ──────────────────────────
+@app.middleware("http")
+async def _transport_and_headers(request: Request, call_next):
+    """Exige HTTPS hors loopback sauf ALLOW_INSECURE_HTTP, pose les en-têtes."""
+    from .routers.auth import _is_https, _is_loopback_host
+    peer = request.client.host if request.client else ""
+    is_https = _is_https(request)
+    path = request.url.path
+    if (
+        not is_https
+        and not _is_loopback_host(peer)
+        and not settings.ALLOW_INSECURE_HTTP
+        and path not in ("/health", "/ping")
+    ):
+        return JSONResponse(
+            {"detail": (
+                "HTTPS requis. Configurez un reverse proxy TLS, ou activez "
+                "explicitement ALLOW_INSECURE_HTTP=true pour un reseau LAN isole."
+            )},
+            status_code=403,
+        )
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault(
+        "Permissions-Policy", "geolocation=(), camera=(), microphone=()"
+    )
+    if is_https:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
 
 # ── CORS ───────────────────────────────────────────────────────────────────────
 if "*" in settings.allowed_origins_list:
@@ -196,6 +234,22 @@ async def invite_ui(code: str):
     if not os.path.exists(p):
         raise HTTPException(status_code=404, detail="Not Found")
     return FileResponse(p, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    """Service worker servi à la racine pour contrôler tout le site (PWA-01)."""
+    p = os.path.join(static_dir, "sw.js")
+    if not os.path.exists(p):
+        raise HTTPException(status_code=404, detail="Not Found")
+    return FileResponse(
+        p,
+        media_type="application/javascript",
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
 
 @app.get("/", include_in_schema=False)
 async def web_player():

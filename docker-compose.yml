@@ -46,7 +46,11 @@ services:
       FFMPEG_PATH: "ffmpeg"
 
       # ── Réseau ───────────────────────────────────────────────────────────
-      TRUST_PROXY_HEADERS: "true"
+      TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-false}"
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+      ALLOW_INSECURE_HTTP: "${ALLOW_INSECURE_HTTP:-false}"
+      ACCESS_TOKEN_EXPIRE_MINUTES: "${ACCESS_TOKEN_EXPIRE_MINUTES:-15}"
+      STREAM_TOKEN_EXPIRE_MINUTES: "${STREAM_TOKEN_EXPIRE_MINUTES:-15}"
 
       # ── Utilisateurs ─────────────────────────────────────────────────────
       ALLOW_REGISTRATION: "false"

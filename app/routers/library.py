@@ -97,7 +97,6 @@ def song_to_dict(s: Song, fav_ids: set = None) -> dict:
         "year":         s.year,
         "date":         str(s.year) if s.year else None,
         "genre":        s.genre or "",
-        "filepath":     s.filepath,
         "image":        s.image_hash or album_hash,
         "format":       s.format or "",
         "bitrate":      s.bitrate or 0,

@@ -66,7 +66,13 @@ services:
       CACHE_DIR: "/data/cache"
       TRANSCODING_ENABLED: "true"
       FFMPEG_PATH: "ffmpeg"
-      TRUST_PROXY_HEADERS: "true"
+      # Mode HTTPS recommandé : placer un reverse proxy TLS devant le port 7777.
+      # Pour un réseau LAN isolé uniquement, passer ALLOW_INSECURE_HTTP à "true".
+      ALLOW_INSECURE_HTTP: "false"
+      # Proxy de confiance : laisser false sans reverse proxy. Si true, lister
+      # les IP/CIDR du proxy dans TRUSTED_PROXIES.
+      TRUST_PROXY_HEADERS: "false"
+      TRUSTED_PROXIES: ""
       ALLOW_REGISTRATION: "false"
       MAX_USERS: "10"
       LYRICS_ON_SCAN: "true"
@@ -90,7 +96,24 @@ services:
 ### 2.4 Vérifier
 
 Dans **Apps**, attendez que le statut passe à **Running**.
-Accédez à : `http://IP_DU_NAS:7777`
+
+**Accès réseau (double mode explicite) :**
+
+- **Recommandé — HTTPS** : placez un reverse proxy TLS (Nginx, Caddy, Traefik…)
+  devant Askaria, puis accédez à `https://votre-domaine`. Définissez
+  `TRUST_PROXY_HEADERS=true` et `TRUSTED_PROXIES=<IP ou CIDR du proxy>` (les
+  en-têtes `X-Forwarded-*` des autres pairs sont ignorés). Le proxy doit
+  **écraser** `X-Forwarded-For` et `X-Forwarded-Proto`.
+- **LAN isolé — HTTP explicite** : sans reverse proxy TLS, l'accès HTTP hors
+  loopback est refusé par défaut (`403`). Pour l'autoriser sur un réseau local
+  de confiance, définissez explicitement `ALLOW_INSECURE_HTTP=true` puis
+  accédez à `http://IP_DU_NAS:7777`. Les cookies ne sont pas `Secure` dans ce
+  mode : à réserver à un LAN isolé.
+- Le port `7777` n'accepte jamais les en-têtes de proxy Uvicorn par défaut :
+  toute la logique de confiance est contrôlée par `TRUST_PROXY_HEADERS` et
+  `TRUSTED_PROXIES`.
+- Vérifiez l'accès : `https://votre-domaine/health` (ou
+  `http://IP_DU_NAS:7777/health` uniquement avec `ALLOW_INSECURE_HTTP=true`).
 
 ---
 
@@ -99,16 +122,22 @@ Accédez à : `http://IP_DU_NAS:7777`
 ### Créer le compte admin (SSH)
 
 ```bash
+# Si le serveur local tourne avec ALLOW_INSECURE_HTTP=true (ou via HTTPS) :
 curl -X POST http://localhost:7777/auth/setup \
   -H "Content-Type: application/json" \
   -d '{"username": "admin", "password": "VOTRE_MOT_DE_PASSE"}'
 ```
 
+> Le compte admin peut aussi être créé via l'interface d'installation ; les
+> clients natifs utilisent `/auth/login` (Bearer) tandis que le lecteur web
+> utilise `/auth/web/login` (cookies HttpOnly + rafraîchissement silencieux).
+
 ### Configurer l'app mobile AskaSound
 
 Dans l'app → Paramètres → URL serveur :
 ```
-http://IP_DU_NAS:7777
+https://votre-domaine          # recommandé (reverse proxy TLS)
+http://IP_DU_NAS:7777          # uniquement si ALLOW_INSECURE_HTTP=true (LAN isolé)
 ```
 
 ---
@@ -390,7 +419,14 @@ alembic upgrade head
 
 | Variable | Défaut | Description |
 |---|---|---|
-| `SECRET_KEY` | — | Clé JWT (obligatoire) |
+| `SECRET_KEY` | — | Clé JWT (obligatoire ; `ALLOW_INSECURE_DEV=true` uniquement en dev local) |
+| `ALLOW_INSECURE_DEV` | `false` | Accepte `SECRET_KEY` par défaut (dev local uniquement) |
+| `ALLOW_INSECURE_HTTP` | `false` | Autorise HTTP hors loopback (LAN isolé uniquement) |
+| `TRUST_PROXY_HEADERS` | `false` | Accepte `X-Forwarded-*` uniquement depuis `TRUSTED_PROXIES` |
+| `TRUSTED_PROXIES` | — | Liste IP/CIDR des reverse proxies de confiance (séparés par virgules) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | Durée du jeton d'accès (cookie/Bearer) |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | `30` | Durée du jeton de rafraîchissement |
+| `STREAM_TOKEN_EXPIRE_MINUTES` | `15` | Durée du jeton média dédié (`?token=` sur routes média uniquement) |
 | `MUSIC_DIRS` | `/music` | Dossier(s) musique, séparés par `:` |
 | `PORT` | `7777` | Port d'écoute |
 | `AUTO_SCAN_ON_START` | `true` | Scan au démarrage |
