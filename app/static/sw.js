@@ -1,34 +1,44 @@
-const CACHE = 'askaria-v7';
-// Assets strictement nécessaires à la coque hors-ligne (pas de fichiers
-// lourds : PWA-02). `addAll` échouait en bloc si un seul fichier manquait.
+// Service worker Askaria — coque PWA hors-ligne (PWA-01 → PWA-09).
+// Servi à la racine `/sw.js` avec scope `/` (Service-Worker-Allowed: /).
+const CACHE = 'askaria-v8';
+// Assets strictement nécessaires à la coque hors-ligne : polices et QR
+// auto-hébergés, aucune ressource tierce (≈ 360 Ko < 500 Ko, PWA-02).
 const ASSETS = [
   '/',
-  '/static/index.html',
   '/static/manifest.json',
   '/static/favicon.ico',
+  '/static/fonts.css',
+  '/static/fonts/dmsans-latin.woff2',
+  '/static/fonts/dmsans-latin-ext.woff2',
+  '/static/fonts/syne-latin.woff2',
+  '/static/fonts/syne-latin-ext.woff2',
+  '/static/qrcode.min.js',
   '/static/favicon-96x96.png',
   '/static/icon-192.png',
   '/static/icon-512.png',
+  '/static/icon-maskable-192.png',
+  '/static/icon-maskable-512.png',
   '/static/apple-touch-icon.png',
 ];
 
 // Liste noire explicite (SEC-05 / PWA-09) : jamais en cache, ni par préfixe
-// ni par type de contenu. Les routes racine /download et /waveform sont
-// incluses depuis que le SW contrôle toute l'origine.
+// ni par type de contenu. Le SW contrôle toute l'origine : les routes racine
+// /download, /waveform, /ping et /lastfm sont donc exclues ici.
 const NO_CACHE = [
   '/admin', '/invite', '/auth/', '/getall/', '/stream/', '/file/', '/img/',
   '/lyrics', '/playlists', '/search', '/scan', '/users/', '/stats/',
   '/favourite', '/favourites', '/track/', '/radio', '/album/', '/artist/',
   '/genres', '/decades', '/downloader/', '/health', '/download', '/waveform',
-  '/sw.js',
+  '/ping', '/lastfm', '/sw.js',
 ];
 
 function isCacheablePath(pathname) {
   if (NO_CACHE.some(p => pathname === p || pathname.startsWith(p))) return false;
+  if (pathname === '/static/invite.html' || pathname === '/static/admin.html') return false;
   // Seuls les documents et assets statiques connus sont mis en cache.
   if (pathname === '/' || pathname === '/index.html') return true;
   if (!pathname.startsWith('/static/')) return false;
-  if (pathname.endsWith('/sw.js') || pathname.endsWith('/admin.html')) return false;
+  if (pathname.endsWith('/sw.js')) return false;
   return /\.(?:css|js|mjs|json|webmanifest|png|jpe?g|webp|svg|ico|woff2?)$/i
     .test(pathname);
 }
@@ -51,8 +61,15 @@ self.addEventListener('install', e => {
   e.waitUntil(
     caches.open(CACHE)
       .then(c => Promise.allSettled(ASSETS.map(a => c.add(a))))
-      .then(() => self.skipWaiting())
   );
+});
+
+// Le nouveau worker reste en attente jusqu'au clic « Recharger » du bandeau :
+// le client envoie alors {type: 'SKIP_WAITING'}.
+self.addEventListener('message', e => {
+  if (e.data && e.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', e => {
@@ -89,9 +106,7 @@ self.addEventListener('fetch', e => {
           }
           return res;
         })
-        .catch(() =>
-          caches.match('/') || caches.match('/static/index.html')
-        )
+        .catch(() => caches.match('/'))
     );
     return;
   }
