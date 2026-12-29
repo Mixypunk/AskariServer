@@ -4,9 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Askaria — Administration</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,300&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/fonts.css">
 <style>
 :root {
   /* Palette alignée sur le lecteur Askaria */
@@ -31,7 +29,7 @@
   --blue:      #60a5fa;
   --text:      #f0f0f0;
   --text2:     #909090;
-  --text3:     #5a5a5a;
+  --text3:     #9a9a9a;
   --ff:        "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --fh:        "Syne", var(--ff);
   --r:         10px;
@@ -61,7 +59,23 @@ body {
 ::-webkit-scrollbar-thumb { background: var(--bg5); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #4a4a4a; }
 img { display: block; }
-button, input, select, textarea { font-family: var(--ff); outline: none; }
+button, input, select, textarea { font-family: var(--ff); }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible, [tabindex]:focus-visible, .nav-item:focus-visible {
+  outline: 2px solid var(--accent2); outline-offset: 2px;
+}
+[hidden] { display: none !important; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+}
+.offline-banner {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  flex-wrap: wrap; padding: 8px 14px; font-size: 12.5px;
+  background: #3a2408; color: var(--amber);
+  border-bottom: 1px solid rgba(251,191,36,.35);
+}
+.offline-banner .btn { padding: 4px 10px; font-size: 11.5px; }
 
 /* ── Authentification (login / combinaison / MFA) ── */
 #login-screen, #gate-screen, #mfa-screen, #lost-screen {
@@ -171,7 +185,8 @@ button, input, select, textarea { font-family: var(--ff); outline: none; }
   display: flex; align-items: center; gap: 9px; padding: 8px 10px;
   border-radius: 8px; cursor: pointer; font-size: 12.5px;
   color: var(--text2); transition: background .12s, color .12s; position: relative;
-  margin-bottom: 1px;
+  margin-bottom: 1px; width: 100%; text-align: left; background: transparent;
+  border: none; font-family: inherit;
 }
 .nav-item:hover { background: var(--s1); color: var(--text); }
 .nav-item.active { background: var(--s2); color: var(--text); font-weight: 500; }
@@ -289,7 +304,7 @@ tbody tr:hover td { background: var(--s1); }
   flex: 1; min-width: 200px; background: var(--bg2);
   border: 1.5px solid var(--border2); border-radius: 999px;
   padding: 10px 16px; color: var(--text); font-size: 13px;
-  outline: none; transition: border-color .18s;
+  transition: border-color .18s;
 }
 .search-bar input:focus { border-color: var(--accent); }
 
@@ -297,7 +312,7 @@ tbody tr:hover td { background: var(--s1); }
 input, select {
   background: var(--bg2); border: 1.5px solid var(--border2);
   border-radius: 8px; padding: 10px 12px; color: var(--text);
-  font-size: 13.5px; outline: none; transition: border-color .18s;
+  font-size: 13.5px; transition: border-color .18s;
   width: 100%;
 }
 input:focus, select:focus { border-color: var(--accent); }
@@ -425,10 +440,86 @@ label {
 .tab {
   flex: 1; padding: .45rem .5rem; border-radius: 7px; cursor: pointer;
   font-size: 12.5px; font-weight: 500; text-align: center; color: var(--text2);
-  transition: background .15s, color .15s;
+  transition: background .15s, color .15s; border: none; background: transparent;
+  font-family: inherit;
 }
 .tab:hover { color: var(--text); }
 .tab.active { background: var(--bg3); color: var(--text); }
+
+/* Bibliothèque / listes */
+.lib-toolbar {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 1rem; flex-wrap: wrap; gap: .5rem;
+}
+.lib-tabs { flex: 1; max-width: 340px; margin-bottom: 0; }
+.lib-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.lib-search-input { width: 220px; }
+.lib-count { font-size: 12px; color: var(--text3); margin-bottom: .5rem; }
+.lib-pagination {
+  display: flex; justify-content: center; align-items: center;
+  gap: .5rem; margin-top: 1rem; flex-wrap: wrap;
+}
+.lib-pagination .page-info {
+  font-size: 13px; color: var(--text2); padding: .3rem .6rem;
+}
+.lib-load-more {
+  display: flex; justify-content: center; gap: .5rem;
+  flex-wrap: wrap; margin-top: .75rem;
+}
+.lib-load-more .btn[hidden] { display: none !important; }
+.lib-error {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; flex-wrap: wrap; margin-bottom: .75rem;
+  padding: 10px 12px; border-radius: 8px; font-size: 12.5px;
+  background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.28);
+  color: var(--red);
+}
+.lib-notice {
+  margin-bottom: .75rem; padding: 10px 12px; border-radius: 8px;
+  font-size: 12.5px; background: rgba(251,191,36,.08);
+  border: 1px solid rgba(251,191,36,.28); color: var(--amber);
+}
+.lyric-ellipsis {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+/* Résumé scanner */
+.scan-summary {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 1rem; text-align: center;
+}
+.scan-num { font-size: 28px; font-weight: 700; }
+.scan-num.songs { color: var(--accent2); }
+.scan-num.albums { color: var(--green); }
+.scan-num.artists { color: var(--blue); }
+.scan-lbl { font-size: 12px; color: var(--text2); }
+.scan-actions { display: flex; gap: .75rem; flex-wrap: wrap; }
+.users-toolbar {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 1rem; gap: .75rem; flex-wrap: wrap;
+}
+.users-table { width: 100%; min-width: 740px; border-collapse: collapse; font-size: 13px; }
+.dash-actions { display: flex; flex-direction: column; gap: .6rem; }
+.server-info { font-size: 13px; display: flex; flex-direction: column; gap: .5rem; }
+.server-info-row { display: flex; justify-content: space-between; gap: .75rem; }
+.initial-badge {
+  width: 32px; height: 32px; background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 13px; flex-shrink: 0;
+}
+.user-cell { display: flex; align-items: center; gap: 8px; }
+.user-cell-btn { padding: .8rem 1rem; }
+.cell-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell-ellipsis-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.user-email-cell { max-width: 220px; }
+.err-retry {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; flex-wrap: wrap; padding: 12px 14px;
+  border-radius: 8px; font-size: 12.5px;
+  background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.28);
+  color: var(--red);
+}
 
 /* Divers */
 .empty-state { text-align: center; padding: 3rem; color: var(--text3); }
@@ -468,6 +559,36 @@ label {
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .card, .stat-card { padding: 14px; }
   .table-card { padding: 0; }
+  .lib-toolbar { flex-direction: column; align-items: stretch; }
+  .lib-tabs { max-width: none; }
+  .lib-actions { flex-direction: column; }
+  .lib-search-input { width: 100%; }
+  .lib-actions .btn { width: 100%; }
+  .users-toolbar .btn { width: 100%; }
+  .scan-actions { flex-direction: column; }
+  .scan-actions .btn { width: 100%; }
+  .modal-actions { flex-direction: column-reverse; }
+  .modal-actions .btn { width: 100%; }
+  .table-wrap { width: 100%; }
+  #toast-container { left: 1rem; right: 1rem; bottom: 1rem; }
+  .toast { max-width: none; }
+}
+@media (max-width: 480px) {
+  .sidebar { width: 56px; }
+  .main { margin-left: 56px; }
+  .topbar { padding: 0 10px; }
+  .content { padding: 12px 10px 32px; }
+  .stats-grid { grid-template-columns: 1fr; }
+  .scan-summary { grid-template-columns: 1fr; }
+  .tabs { flex-direction: column; }
+  .dash-actions .btn { width: 100%; }
+  .dash-cols .btn { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+  }
 }
 </style>
 </head>
@@ -482,14 +603,14 @@ label {
       <p>Interface d'administration</p>
     </div>
     <div class="form-group">
-      <label>Utilisateur</label>
-      <input id="login-user" type="text" placeholder="admin" autocomplete="username">
+      <label for="login-user">Utilisateur</label>
+      <input id="login-user" type="text" placeholder="admin" autocomplete="username" aria-describedby="login-error">
     </div>
     <div class="form-group">
-      <label>Mot de passe</label>
-      <input id="login-pass" type="password" placeholder="••••••••" autocomplete="current-password">
+      <label for="login-pass">Mot de passe</label>
+      <input id="login-pass" type="password" placeholder="••••••••" autocomplete="current-password" aria-describedby="login-error">
     </div>
-    <div id="login-error" class="auth-error"></div>
+    <div id="login-error" class="auth-error" role="alert" aria-live="assertive"></div>
     <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="doLogin()">
       Se connecter
     </button>
@@ -505,18 +626,18 @@ label {
       <p>Combinaison secrète</p>
     </div>
     <div class="form-group">
-      <label>Combinaison</label>
+      <label id="gate-capture-label" for="gate-capture">Combinaison</label>
       <div id="gate-capture" class="combo-capture" tabindex="0" role="button"
-           aria-label="Cliquez puis appuyez sur votre combinaison">
+           aria-labelledby="gate-capture-label" aria-describedby="gate-combo-hint gate-error">
         <span id="gate-combo-display">Taper votre combinaison</span>
       </div>
       <input id="gate-code" type="hidden" value="">
-      <p class="combo-hint">
+      <p class="combo-hint" id="gate-combo-hint">
         Maintiens <b>Ctrl</b> + <b>Alt</b> enfoncés puis tape ta suite
         (ex. <b>1476</b>). Retour arrière pour corriger, Échap pour effacer.
       </p>
     </div>
-    <div id="gate-error" class="auth-error"></div>
+    <div id="gate-error" class="auth-error" role="alert" aria-live="assertive"></div>
     <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="submitSecret()">
       Déverrouiller
     </button>
@@ -551,11 +672,12 @@ label {
       </p>
     </div>
     <div class="form-group" style="margin-top:1rem">
-      <label>Code d'authentification</label>
+      <label for="mfa-code">Code d'authentification</label>
       <input id="mfa-code" type="text" inputmode="numeric" pattern="[0-9]*"
-             maxlength="6" placeholder="000000" autocomplete="one-time-code">
+             maxlength="6" placeholder="000000" autocomplete="one-time-code"
+             aria-describedby="mfa-error">
     </div>
-    <div id="mfa-error" class="auth-error"></div>
+    <div id="mfa-error" class="auth-error" role="alert" aria-live="assertive"></div>
     <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="submitMfa()">
       Valider
     </button>
@@ -586,25 +708,25 @@ label {
       <div class="logo-icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
       <div class="logo-text"><strong>Askaria</strong><em>Admin</em></div>
     </div>
-    <nav class="nav">
+    <nav class="nav" aria-label="Navigation principale">
       <div class="nav-section">Principal</div>
-      <div class="nav-item active" onclick="showPage('dashboard')">
-        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg></span><span>Tableau de bord</span>
-      </div>
-      <div class="nav-item" onclick="showPage('library')">
-        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span><span>Bibliothèque</span>
-      </div>
+      <button type="button" class="nav-item active" data-page="dashboard" aria-current="page" onclick="showPage('dashboard')" title="Tableau de bord">
+        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg></span><span class="nav-label">Tableau de bord</span>
+      </button>
+      <button type="button" class="nav-item" data-page="library" onclick="showPage('library')" title="Bibliothèque">
+        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span><span class="nav-label">Bibliothèque</span>
+      </button>
       <div class="nav-section">Administration</div>
-      <div class="nav-item" onclick="showPage('users')">
-        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Utilisateurs</span>
-      </div>
-      <div class="nav-item" onclick="showPage('scan')">
-        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg></span><span>Scanner</span>
-      </div>
+      <button type="button" class="nav-item" data-page="users" onclick="showPage('users')" title="Utilisateurs">
+        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span class="nav-label">Utilisateurs</span>
+      </button>
+      <button type="button" class="nav-item" data-page="scan" onclick="showPage('scan')" title="Scanner">
+        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg></span><span class="nav-label">Scanner</span>
+      </button>
       <div class="nav-section">Infos</div>
-      <div class="nav-item" onclick="showPage('stats')">
-        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span><span>Statistiques</span>
-      </div>
+      <button type="button" class="nav-item" data-page="stats" onclick="showPage('stats')" title="Statistiques">
+        <span class="icon"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span><span class="nav-label">Statistiques</span>
+      </button>
     </nav>
     <div class="sidebar-footer">
       <div class="sf-user">
@@ -623,6 +745,10 @@ label {
   </div>
 
   <div class="main">
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden>
+      <span>Serveur injoignable — vérifiez votre connexion réseau.</span>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="retryOffline()">Réessayer</button>
+    </div>
     <div class="topbar">
       <h2 id="page-title">Tableau de bord</h2>
       <div class="topbar-right">
@@ -667,10 +793,10 @@ label {
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;flex-wrap:wrap">
+        <div class="dash-cols">
           <div class="card">
             <div class="card-title">Actions rapides</div>
-            <div style="display:flex;flex-direction:column;gap:.6rem">
+            <div class="dash-actions">
               <button class="btn btn-primary" onclick="startScan()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg> Lancer un scan</button>
               <button class="btn btn-ghost" onclick="showPage('library')"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg> Voir la bibliothèque</button>
               <button class="btn btn-ghost" onclick="openInviteModal()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg> Inviter un utilisateur</button>
@@ -678,20 +804,20 @@ label {
           </div>
           <div class="card">
             <div class="card-title">État du serveur</div>
-            <div style="font-size:13px;display:flex;flex-direction:column;gap:.5rem">
-              <div style="display:flex;justify-content:space-between">
+            <div class="server-info">
+              <div class="server-info-row">
                 <span style="color:var(--text2)">Version</span>
                 <span id="info-version">—</span>
               </div>
-              <div style="display:flex;justify-content:space-between">
+              <div class="server-info-row">
                 <span style="color:var(--text2)">API</span>
                 <span id="info-api-url">—</span>
               </div>
-              <div style="display:flex;justify-content:space-between">
+              <div class="server-info-row">
                 <span style="color:var(--text2)">Status</span>
                 <span id="info-status" class="badge badge-green"><span class="status-dot"></span>Vérification…</span>
               </div>
-              <div style="display:flex;justify-content:space-between">
+              <div class="server-info-row">
                 <span style="color:var(--text2)">Accès</span>
                 <span style="font-size:12px">Session de console</span>
               </div>
@@ -709,71 +835,108 @@ label {
 
       <!-- ── BIBLIOTHÈQUE ── -->
       <div id="page-library" style="display:none">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:.5rem">
-          <div class="tabs" style="flex:1;max-width:340px">
-            <div class="tab active" onclick="libTab('songs',this)">Titres</div>
-            <div class="tab" onclick="libTab('albums',this)">Albums</div>
-            <div class="tab" onclick="libTab('artists',this)">Artistes</div>
+        <div class="lib-toolbar">
+          <div class="tabs lib-tabs" role="tablist" aria-label="Sections de la bibliothèque">
+            <button type="button" class="tab active" role="tab" id="tab-songs" aria-selected="true"
+                    aria-controls="lib-songs" data-lib-tab="songs" onclick="libTab('songs',this)">Titres</button>
+            <button type="button" class="tab" role="tab" id="tab-albums" aria-selected="false"
+                    aria-controls="lib-albums" tabindex="-1" data-lib-tab="albums" onclick="libTab('albums',this)">Albums</button>
+            <button type="button" class="tab" role="tab" id="tab-artists" aria-selected="false"
+                    aria-controls="lib-artists" tabindex="-1" data-lib-tab="artists" onclick="libTab('artists',this)">Artistes</button>
           </div>
-          <div style="display:flex;gap:.5rem">
-            <input id="lib-search" type="text" placeholder="Rechercher..." style="width:220px" oninput="libSearch()">
-            <button class="btn btn-ghost btn-sm" onclick="exportCSV()">Exporter CSV</button>
-          </div>
-        </div>
-
-        <!-- Titres -->
-        <div id="lib-songs">
-          <div style="font-size:12px;color:var(--text3);margin-bottom:.5rem" id="songs-count">Chargement...</div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr>
-                <th>#</th><th>Titre</th><th>Artiste</th><th>Album</th>
-                <th>Durée</th><th>Format</th><th>Bitrate</th>
-              </tr></thead>
-              <tbody id="songs-tbody"></tbody>
-            </table>
-          </div>
-          <div style="display:flex;justify-content:center;margin-top:1rem;gap:.5rem">
-            <button class="btn btn-ghost btn-sm" id="prev-btn" onclick="libPrev()">← Précédent</button>
-            <span id="page-info" style="font-size:13px;color:var(--text2);padding:.3rem .6rem"></span>
-            <button class="btn btn-ghost btn-sm" id="next-btn" onclick="libNext()">Suivant →</button>
+          <div class="lib-actions">
+            <label class="sr-only" for="lib-search">Rechercher dans la bibliothèque</label>
+            <input id="lib-search" class="lib-search-input" type="search" placeholder="Rechercher…"
+                   autocomplete="off" aria-controls="lib-panels">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="exportCSV()">Exporter CSV</button>
           </div>
         </div>
+        <div id="lib-notice" class="lib-notice" role="status" hidden></div>
 
-        <!-- Albums -->
-        <div id="lib-albums" style="display:none">
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Album</th><th>Artiste</th><th>Année</th><th>Titres</th></tr></thead>
-              <tbody id="albums-tbody"></tbody>
-            </table>
+        <div id="lib-panels">
+          <!-- Titres -->
+          <div id="lib-songs" role="tabpanel" aria-labelledby="tab-songs">
+            <div id="songs-error" class="lib-error" role="alert" hidden></div>
+            <div class="lib-count" id="songs-count" aria-live="polite">Chargement…</div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th>#</th><th>Titre</th><th>Artiste</th><th>Album</th>
+                  <th>Durée</th><th>Format</th><th>Bitrate</th>
+                </tr></thead>
+                <tbody id="songs-tbody"></tbody>
+              </table>
+            </div>
+            <div class="lib-pagination">
+              <button type="button" class="btn btn-ghost btn-sm" id="prev-btn" onclick="libPrev()">← Précédent</button>
+              <span id="page-info" class="page-info" aria-live="polite"></span>
+              <button type="button" class="btn btn-ghost btn-sm" id="next-btn" onclick="libNext()">Suivant →</button>
+            </div>
+            <div class="lib-load-more">
+              <button type="button" class="btn btn-ghost btn-sm" id="songs-more" onclick="loadMore('songs')">Charger la suite</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="songs-all" onclick="loadAll('songs')">Charger toute la bibliothèque</button>
+            </div>
           </div>
-        </div>
 
-        <!-- Artistes -->
-        <div id="lib-artists" style="display:none">
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Artiste</th><th>Albums</th><th>Titres</th></tr></thead>
-              <tbody id="artists-tbody"></tbody>
-            </table>
+          <!-- Albums -->
+          <div id="lib-albums" role="tabpanel" aria-labelledby="tab-albums" style="display:none">
+            <div id="albums-error" class="lib-error" role="alert" hidden></div>
+            <div class="lib-count" id="albums-count" aria-live="polite">Chargement…</div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Album</th><th>Artiste</th><th>Année</th><th>Titres</th></tr></thead>
+                <tbody id="albums-tbody"></tbody>
+              </table>
+            </div>
+            <div class="lib-pagination">
+              <button type="button" class="btn btn-ghost btn-sm" id="albums-prev" onclick="libPrevTab('albums')">← Précédent</button>
+              <span id="albums-page-info" class="page-info" aria-live="polite"></span>
+              <button type="button" class="btn btn-ghost btn-sm" id="albums-next" onclick="libNextTab('albums')">Suivant →</button>
+            </div>
+            <div class="lib-load-more">
+              <button type="button" class="btn btn-ghost btn-sm" id="albums-more" onclick="loadMore('albums')">Charger la suite</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="albums-all" onclick="loadAll('albums')">Charger toute la bibliothèque</button>
+            </div>
+          </div>
+
+          <!-- Artistes -->
+          <div id="lib-artists" role="tabpanel" aria-labelledby="tab-artists" style="display:none">
+            <div id="artists-error" class="lib-error" role="alert" hidden></div>
+            <div class="lib-count" id="artists-count" aria-live="polite">Chargement…</div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Artiste</th><th>Albums</th><th>Titres</th></tr></thead>
+                <tbody id="artists-tbody"></tbody>
+              </table>
+            </div>
+            <div class="lib-pagination">
+              <button type="button" class="btn btn-ghost btn-sm" id="artists-prev" onclick="libPrevTab('artists')">← Précédent</button>
+              <span id="artists-page-info" class="page-info" aria-live="polite"></span>
+              <button type="button" class="btn btn-ghost btn-sm" id="artists-next" onclick="libNextTab('artists')">Suivant →</button>
+            </div>
+            <div class="lib-load-more">
+              <button type="button" class="btn btn-ghost btn-sm" id="artists-more" onclick="loadMore('artists')">Charger la suite</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="artists-all" onclick="loadAll('artists')">Charger toute la bibliothèque</button>
+            </div>
           </div>
         </div>
       </div>
 
       <!-- ── UTILISATEURS ── -->
       <div id="page-users" style="display:none">
-        <div style="display:flex;justify-content:space-between;margin-bottom:1rem">
-          <div></div>
-          <button class="btn btn-primary" onclick="openInviteModal()">
+        <div class="users-toolbar">
+          <span style="font-size:12px;color:var(--text3)">
+            Les comptes désactivés ne comptent pas dans la limite MAX_USERS.
+          </span>
+          <button type="button" class="btn btn-primary" onclick="openInviteModal()">
             + Inviter un utilisateur
           </button>
         </div>
         <div class="card" style="padding:0;overflow:hidden">
-          <div style="overflow-x:auto">
-          <table style="width:100%;min-width:740px;border-collapse:collapse;font-size:13px">
+          <div class="table-wrap" style="border:none;border-radius:0">
+          <table class="users-table">
             <thead><tr>
-              <th style="padding:.8rem 1rem">Utilisateur</th>
+              <th class="user-cell-btn">Utilisateur</th>
               <th>Email</th>
               <th>Rôle</th>
               <th>Connexion</th>
@@ -793,21 +956,23 @@ label {
         </div>
         <div class="card" style="margin-top:1rem">
           <div class="card-title">Changer mon mot de passe</div>
-          <div class="form-row">
-            <div class="form-group">
-              <label>Mot de passe actuel</label>
-              <input type="password" id="cur-pass" placeholder="••••••••" autocomplete="current-password">
+          <form id="password-form" novalidate>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="cur-pass">Mot de passe actuel</label>
+                <input type="password" id="cur-pass" placeholder="••••••••" autocomplete="current-password">
+              </div>
+              <div class="form-group">
+                <label for="new-pass">Nouveau mot de passe</label>
+                <input type="password" id="new-pass" placeholder="••••••••" autocomplete="new-password">
+              </div>
+              <div class="form-group">
+                <label for="new-pass-confirm">Confirmer</label>
+                <input type="password" id="new-pass-confirm" placeholder="••••••••" autocomplete="new-password">
+              </div>
             </div>
-            <div class="form-group">
-              <label>Nouveau mot de passe</label>
-              <input type="password" id="new-pass" placeholder="••••••••" autocomplete="new-password">
-            </div>
-            <div class="form-group">
-              <label>Confirmer</label>
-              <input type="password" id="new-pass-confirm" placeholder="••••••••" autocomplete="new-password">
-            </div>
-          </div>
-          <button class="btn btn-primary" onclick="changePassword()">Mettre à jour</button>
+            <button type="submit" class="btn btn-primary">Mettre à jour</button>
+          </form>
         </div>
       </div>
 
@@ -822,27 +987,27 @@ label {
           <div style="background:var(--bg3);border-radius:8px;padding:.75rem 1rem;margin-bottom:1rem;font-family:monospace;font-size:12px;color:var(--text2)">
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> Dossier scanné : <span id="scan-dir">/music</span>
           </div>
-          <div id="scan-status-card" style="margin-bottom:1rem"></div>
-          <div style="display:flex;gap:.75rem;flex-wrap:wrap">
-            <button class="btn btn-primary" id="scan-btn" onclick="startScan()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg> Lancer le scan</button>
-            <button class="btn btn-ghost" onclick="checkScanStatus()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> Actualiser le statut</button>
+          <div id="scan-status-card" style="margin-bottom:1rem" aria-live="polite"></div>
+          <div class="scan-actions">
+            <button type="button" class="btn btn-primary" id="scan-btn" onclick="startScan()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg> Lancer le scan</button>
+            <button type="button" class="btn btn-ghost" onclick="checkScanStatus()"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" style="vertical-align:-2px" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> Actualiser le statut</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-title">Résumé de la bibliothèque</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:1rem;text-align:center">
+          <div class="scan-summary">
             <div>
-              <div style="font-size:28px;font-weight:700;color:var(--accent2)" id="scan-total-songs">—</div>
-              <div style="font-size:12px;color:var(--text2)">Titres</div>
+              <div class="scan-num songs" id="scan-total-songs">—</div>
+              <div class="scan-lbl">Titres</div>
             </div>
             <div>
-              <div style="font-size:28px;font-weight:700;color:var(--green)" id="scan-total-albums">—</div>
-              <div style="font-size:12px;color:var(--text2)">Albums</div>
+              <div class="scan-num albums" id="scan-total-albums">—</div>
+              <div class="scan-lbl">Albums</div>
             </div>
             <div>
-              <div style="font-size:28px;font-weight:700;color:var(--blue)" id="scan-total-artists">—</div>
-              <div style="font-size:12px;color:var(--text2)">Artistes</div>
+              <div class="scan-num artists" id="scan-total-artists">—</div>
+              <div class="scan-lbl">Artistes</div>
             </div>
           </div>
         </div>
@@ -869,7 +1034,7 @@ label {
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
+        <div class="dash-cols">
           <div class="card">
             <div class="card-title">Top 10 titres (30 jours)</div>
             <div id="top-tracks-list">
@@ -889,42 +1054,48 @@ label {
 </div>
 
 <!-- ── MODAL : Inviter un utilisateur ── -->
-<div id="modal-invite-user" class="modal-overlay" style="display:none" onclick="closeModalOutside(event,'modal-invite-user')">
-  <div class="modal">
-    <div class="modal-title">Inviter un utilisateur</div>
-    <p style="font-size:12.5px;color:var(--text2);line-height:1.55;margin-bottom:1.1rem">
+<div id="modal-invite-user" class="modal-overlay" style="display:none">
+  <div class="modal" role="dialog" aria-modal="true"
+       aria-labelledby="invite-modal-title" aria-describedby="invite-modal-desc">
+    <div class="modal-title" id="invite-modal-title">Inviter un utilisateur</div>
+    <p id="invite-modal-desc" style="font-size:12.5px;color:var(--text2);line-height:1.55;margin-bottom:1.1rem">
       Un code à 8 caractères sera généré et envoyé à cette adresse. La personne
       créera elle-même son compte : il sera lié à cet email, avec le rôle
       utilisateur et sans droit de téléchargement.
     </p>
-    <div class="form-group">
-      <label>Adresse email *</label>
-      <input id="invite-email" type="email" placeholder="prenom@exemple.fr" autocomplete="off">
-    </div>
-    <div id="invite-error" class="auth-error"></div>
-    <div id="invite-result" style="display:none">
-      <div style="background:var(--bg2);border:1px solid var(--border2);border-radius:10px;padding:14px;text-align:center;margin-bottom:.8rem">
-        <div style="font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px">Code d'invitation</div>
-        <div id="invite-code" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:700;letter-spacing:.18em;color:var(--accent2)">—</div>
+    <form id="invite-form" novalidate>
+      <div class="form-group">
+        <label for="invite-email">Adresse email *</label>
+        <input id="invite-email" type="email" placeholder="prenom@exemple.fr"
+               autocomplete="off" aria-describedby="invite-error">
       </div>
-      <div style="display:flex;gap:.5rem;margin-bottom:.6rem">
-        <button class="btn btn-ghost btn-sm" style="flex:1" onclick="copyInviteCode()">Copier le code</button>
-        <button class="btn btn-ghost btn-sm" style="flex:1" onclick="copyInviteLink()">Copier le lien</button>
+      <div id="invite-error" class="auth-error" role="alert" aria-live="assertive"></div>
+      <div id="invite-result" style="display:none" aria-live="polite">
+        <div style="background:var(--bg2);border:1px solid var(--border2);border-radius:10px;padding:14px;text-align:center;margin-bottom:.8rem">
+          <div style="font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px">Code d'invitation</div>
+          <div id="invite-code" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:700;letter-spacing:.18em;color:var(--accent2)">—</div>
+        </div>
+        <div style="display:flex;gap:.5rem;margin-bottom:.6rem">
+          <button type="button" class="btn btn-ghost btn-sm" style="flex:1" id="invite-copy-code"
+                  data-copy-base="Copier le code" onclick="copyInviteCode(this)">Copier le code</button>
+          <button type="button" class="btn btn-ghost btn-sm" style="flex:1" id="invite-copy-link"
+                  data-copy-base="Copier le lien" onclick="copyInviteLink(this)">Copier le lien</button>
+        </div>
+        <div id="invite-link" style="font-size:11px;color:var(--text3);word-break:break-all;margin-bottom:.6rem">—</div>
+        <div id="invite-note" style="font-size:12px;line-height:1.5"></div>
       </div>
-      <div id="invite-link" style="font-size:11px;color:var(--text3);word-break:break-all;margin-bottom:.6rem">—</div>
-      <div id="invite-note" style="font-size:12px;line-height:1.5"></div>
-    </div>
-    <div class="modal-actions">
-      <button class="btn btn-ghost" onclick="closeModal('modal-invite-user')">Fermer</button>
-      <button class="btn btn-primary" id="invite-submit" onclick="sendInvite()">Générer et envoyer</button>
-    </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('modal-invite-user')">Fermer</button>
+        <button type="submit" class="btn btn-primary" id="invite-submit">Générer et envoyer</button>
+      </div>
+    </form>
   </div>
 </div>
 
 <!-- ── Toast container ── -->
-<div id="toast-container"></div>
+<div id="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="/static/qrcode.min.js"></script>
 <script>
 // ════════════════════════════════════════════════════
 //  CONFIG
@@ -946,34 +1117,129 @@ let mfaSetupSecret = '';
 let appInitialized = false;
 let scanPollTimer = null;
 
-// Lib pagination
-let libPage = 0;
-const PAGE_SIZE = 50;
-let allSongs = [], allAlbums = [], allArtists = [];
-let filteredSongs = [];
+// Bibliothèque : pagination côté serveur (une page à la demande) et côté client.
+const LIB_PAGE_SIZE = { songs: 100, albums: 200, artists: 200 };
+const LIB_ENDPOINT = {
+  songs: '/getall/songs?sortby=title&reverse=0',
+  albums: '/getall/albums?sortby=title&reverse=0',
+  artists: '/getall/artists?sortby=name&reverse=0',
+};
+function emptyLibState() {
+  return { items: [], total: null, complete: false, loading: false, loadingAll: false, error: '', page: 0, loaded: false };
+}
+const libState = { songs: emptyLibState(), albums: emptyLibState(), artists: emptyLibState() };
 let currentLibTab = 'songs';
-// Les endpoints sont paginés (1000 titres / 500 albums / 500 artistes max) :
-// la bibliothèque complète n'est chargée qu'à l'ouverture de l'onglet.
-let libraryLoaded = false;
-let libraryLoading = null;
 let scanWasRunning = false;
+let scanRunning = false;
+// Code/lien des invitations générées dans cette session, tant qu'elles sont en attente.
+const inviteSecrets = new Map();
+let inviteResultCopied = false;
+let activeModal = null;
+const modalOpeners = new Map();
 
 // ════════════════════════════════════════════════════
-//  UTILS
+//  UTILS / API
 // ════════════════════════════════════════════════════
-async function api(method, path, body) {
+let offlineShown = false;
+function setOffline(flag) {
+  const show = !!flag;
+  if (show === offlineShown) return;
+  offlineShown = show;
+  const banner = document.getElementById('offline-banner');
+  if (banner) banner.hidden = !show;
+}
+async function retryOffline() {
+  await pingHealth();
+  if (!offlineShown) {
+    if (currentPage === 'dashboard') loadDashboard();
+    else if (currentPage === 'library') {
+      const st = libState[currentLibTab];
+      if (!st.loaded || st.error) loadLibraryTab(currentLibTab);
+    } else if (currentPage === 'users') loadUsers();
+    else if (currentPage === 'scan') checkScanStatus();
+    else if (currentPage === 'stats') loadStats();
+  }
+}
+
+function extractApiError(data, fallback) {
+  if (!data) return fallback;
+  if (typeof data.detail === 'string' && data.detail.trim()) return data.detail;
+  if (Array.isArray(data.detail) && data.detail.length) {
+    const first = data.detail[0];
+    if (typeof first === 'string' && first.trim()) return first;
+    if (first && typeof first === 'object' && first.msg) {
+      return String(first.msg).replace(/^Value error,\s*/i, '');
+    }
+  }
+  if (typeof data.error === 'string' && data.error.trim()) return data.error;
+  if (typeof data.message === 'string' && data.message.trim()) return data.message;
+  return fallback;
+}
+
+function isAdminRoute(path) {
+  return /^\/(users|scan|stats|auth\/admin\/(status|password))(\/|\?|$)/.test(path);
+}
+
+function isConsoleExpired(status, data, path) {
+  if (status === 401) return true;
+  if (status !== 404 || !isAdminRoute(path)) return false;
+  const detail = typeof data?.detail === 'string' ? data.detail : '';
+  if (detail && detail !== 'Not Found') return false;
+  return true;
+}
+
+// Appel API centralisé : ne rejette jamais, distingue réseau / session / métier.
+async function apiDetailed(method, path, body) {
   const opts = {
     method,
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    ...(body ? { body: JSON.stringify(body) } : {})
+    cache: 'no-store',
+    ...(body !== undefined && body !== null ? { body: JSON.stringify(body) } : {})
   };
-  // Le cookie HttpOnly de console part automatiquement (same-origin) : le
-  // panneau n'a donc aucun jeton admin à manipuler côté JavaScript.
-  const r = await fetch(API + path, opts);
-  if (r.status === 401) { sessionEnded(); return null; }
-  if (!r.ok) return null;
-  return r.json().catch(() => null);
+  let r;
+  try {
+    r = await fetch(API + path, opts);
+  } catch (_) {
+    setOffline(true);
+    return {
+      ok: false, status: 0, data: null, expired: false,
+      detail: 'Serveur injoignable. Vérifiez votre connexion.'
+    };
+  }
+  // L'access token du lecteur (15 min) peut expirer pendant une longue
+  // session d'administration : on tente un renouvellement silencieux avant
+  // de considérer la session de console comme terminée.
+  if (r.status === 401 && !path.startsWith('/auth/admin/')) {
+    try {
+      const rr = await fetch(API + '/auth/web/refresh', {
+        method: 'POST', credentials: 'same-origin'
+      });
+      if (rr.ok) r = await fetch(API + path, opts);
+    } catch (_) { /* traité comme une session expirée ci-dessous */ }
+  }
+  setOffline(false);
+  let data = null;
+  try {
+    const text = await r.text();
+    data = text ? JSON.parse(text) : null;
+  } catch (_) { /* réponse vide ou non JSON */ }
+  if (!r.ok && isConsoleExpired(r.status, data, path)) {
+    sessionEnded('Session expirée. Reconnectez-vous.');
+    return {
+      ok: false, status: r.status, data, expired: true,
+      detail: 'Session expirée. Reconnectez-vous.'
+    };
+  }
+  return {
+    ok: r.ok, status: r.status, data, expired: false,
+    detail: r.ok ? '' : extractApiError(data, '')
+  };
+}
+
+async function api(method, path, body) {
+  const r = await apiDetailed(method, path, body);
+  return r.ok ? r.data : null;
 }
 
 function showScreen(id) {
@@ -989,6 +1255,10 @@ function showScreen(id) {
 function sessionEnded(msg = 'Session expirée. Reconnectez-vous.') {
   appInitialized = false;
   if (scanPollTimer) { clearTimeout(scanPollTimer); scanPollTimer = null; }
+  const openModalEl = activeModal ? document.getElementById(activeModal) : null;
+  if (openModalEl) openModalEl.style.display = 'none';
+  activeModal = null;
+  modalOpeners.clear();
   clearAdminGate();
   token = '';
   showScreen('login-screen');
@@ -1109,12 +1379,24 @@ const gateCapture = initComboCapture(
   'gate-capture', 'gate-combo-display', 'gate-code', submitSecret
 );
 
-function toast(msg, type = 'success') {
+function toast(msg, type = 'success', action = null) {
+  const container = document.getElementById('toast-container');
   const t = document.createElement('div');
   t.className = `toast toast-${type}`;
-  t.textContent = msg;
-  document.getElementById('toast-container').appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  if (type === 'error') t.setAttribute('role', 'alert');
+  const text = document.createElement('span');
+  text.textContent = msg;
+  t.appendChild(text);
+  if (action && typeof action.fn === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-ghost btn-sm';
+    btn.textContent = action.label || 'Réessayer';
+    btn.addEventListener('click', () => { t.remove(); action.fn(); });
+    t.appendChild(btn);
+  }
+  container.appendChild(t);
+  setTimeout(() => t.remove(), action ? 8000 : 3500);
 }
 
 function fmtDur(s) {
@@ -1129,9 +1411,11 @@ function fmtDate(iso) {
 }
 
 function audioFormatBadge(fmt) {
+  if (!fmt) return '';
+  const raw = String(fmt);
   const lossless = ['flac','wav','aiff','aif','alac','ape','wv'];
-  const cls = lossless.includes((fmt||'').toLowerCase()) ? 'lossless' : '';
-  return fmt ? `<span class="audio-format ${cls}">${fmt.toUpperCase()}</span>` : '';
+  const cls = lossless.includes(raw.toLowerCase()) ? 'lossless' : '';
+  return `<span class="audio-format ${cls}">${esc(raw.toUpperCase())}</span>`;
 }
 
 // ════════════════════════════════════════════════════
@@ -1145,12 +1429,22 @@ async function doLogin() {
   }
   showAuthError('login-error', '');
 
-  const data = await fetch(API + '/auth/web/login', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password, admin_only: true })
-  }).then(r => r.json().catch(() => null)).catch(() => null);
+  let r = null;
+  let data = null;
+  try {
+    r = await fetch(API + '/auth/web/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, admin_only: true })
+    });
+    data = await r.json().catch(() => null);
+  } catch (_) {
+    setOffline(true);
+    showAuthError('login-error', 'Serveur injoignable. Réessayez.');
+    return;
+  }
+  setOffline(false);
 
   // Le panneau est réservé aux admins. Pour un compte `user`, le serveur
   // refuse sans poser de cookie et le message reste générique.
@@ -1169,7 +1463,8 @@ async function doLogin() {
     token = '';
     localStorage.removeItem('askari_token');
     localStorage.removeItem('askari_user');
-    showAuthError('login-error', 'Identifiants incorrects');
+    const rateMsg = r?.status === 429 ? extractApiError(data, '') : '';
+    showAuthError('login-error', rateMsg || 'Identifiants incorrects');
   }
 }
 
@@ -1326,12 +1621,55 @@ function renderMfaQr(containerId, url) {
   }
 }
 
-function copyMfaSecret() {
-  if (!mfaSetupSecret) return;
-  navigator.clipboard?.writeText(mfaSetupSecret).then(
-    () => toast('Secret copié', 'info'),
-    () => toast('Copie impossible — recopiez le secret', 'error')
-  );
+// Copie compatible HTTP/LAN : Clipboard API si disponible, sinon textarea + execCommand.
+async function copyToClipboard(text) {
+  if (!text) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) { /* repli ci-dessous */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-1000px';
+  ta.style.left = '-1000px';
+  ta.style.opacity = '0';
+  const previous = document.activeElement;
+  document.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    return document.execCommand('copy') === true;
+  } catch (_) {
+    return false;
+  } finally {
+    ta.remove();
+    if (previous && typeof previous.focus === 'function' && document.contains(previous)) {
+      previous.focus();
+    }
+  }
+}
+
+async function copyText(text, label) {
+  const ok = await copyToClipboard(String(text || '').trim());
+  if (ok) {
+    toast(label + ' copié', 'info');
+    return true;
+  }
+  toast('Copie impossible — sélectionnez le texte manuellement', 'error');
+  return false;
+}
+
+async function copyMfaSecret() {
+  if (!mfaSetupSecret) {
+    toast('Aucun secret à copier', 'error');
+    return;
+  }
+  await copyText(mfaSetupSecret, 'Secret');
 }
 
 function openAdminApp(user) {
@@ -1346,7 +1684,8 @@ function openAdminApp(user) {
 
 async function logout() {
   clearAdminGate();
-  if (scanPollTimer) { clearInterval(scanPollTimer); scanPollTimer = null; }
+  if (scanPollTimer) { clearTimeout(scanPollTimer); scanPollTimer = null; }
+  if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
   appInitialized = false;
   // Révoque aussi la session du lecteur : le cookie d'accès HttpOnly a été
   // posé par /auth/login, il ne doit pas reconnecter automatiquement après
@@ -1367,9 +1706,9 @@ async function logout() {
   window.location.href = '/';
 }
 
-// Enter key on login
+// Enter key on login (inactif derrière une modale ouverte)
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
+  if (e.key !== 'Enter' || activeModal) return;
   if (document.getElementById('login-screen').style.display !== 'none') {
     doLogin();
   } else if (document.getElementById('gate-screen').style.display !== 'none') {
@@ -1399,13 +1738,16 @@ let healthTimer = null;
 async function pingHealth() {
   let online = false;
   let data = null;
+  let networkError = false;
   try {
     const r = await fetch(API + '/health', { cache: 'no-store' });
     online = r.ok;
     if (r.ok) data = await r.json().catch(() => null);
   } catch (_) {
     online = false;
+    networkError = true;
   }
+  setOffline(networkError);
 
   const cls = 'badge ' + (online ? 'badge-green' : 'badge-red');
   const label = '<span class="status-dot"></span>' + (online ? 'En ligne' : 'Hors ligne');
@@ -1429,36 +1771,71 @@ function setCount(id, value) {
   if (el) el.textContent = Number(value || 0).toLocaleString('fr');
 }
 
+function dashboardErrorHtml(msg) {
+  return `<div class="err-retry" role="alert">
+    <span>${esc(msg || 'Impossible de charger le tableau de bord.')}</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="loadDashboard()">Réessayer</button>
+  </div>`;
+}
+
 async function loadDashboard() {
   // Les listes sont paginées côté serveur (`total` donne le vrai total) :
   // on ne déduit donc jamais les compteurs de la longueur d'une page.
-  const songs = await api('GET', '/getall/songs?limit=8&sortby=created_date&reverse=1');
-  if (songs?.items) {
-    const songTotal = Number.isFinite(songs.total) ? songs.total : 0;
+  let failed = false;
+  let lastDetail = '';
+  const songsR = await apiDetailed('GET', '/getall/songs?limit=8&sortby=created_date&reverse=1');
+  if (songsR.ok && songsR.data?.items) {
+    const songTotal = Number.isFinite(songsR.data.total) ? songsR.data.total : 0;
     setCount('stat-songs', songTotal);
     setCount('scan-total-songs', songTotal);
-    renderRecentSongs(songs.items.slice(0, 8));
+    renderRecentSongs(songsR.data.items.slice(0, 8));
+  } else if (!songsR.expired) {
+    failed = true;
+    lastDetail = songsR.detail;
+    setCount('stat-songs', 0);
+    document.getElementById('stat-songs').textContent = '—';
+    renderRecentSongsError(songsR.detail || 'Impossible de charger les derniers titres.');
   }
-  const albums = await api('GET', '/getall/albums?limit=500');
-  if (albums?.items) {
-    if (!libraryLoaded) allAlbums = albums.items;
-    const albumTotal = Number.isFinite(albums.total) ? albums.total : allAlbums.length;
+
+  const albumsR = await apiDetailed('GET', '/getall/albums?limit=1');
+  if (albumsR.ok && albumsR.data?.items) {
+    const albumTotal = Number.isFinite(albumsR.data.total) ? albumsR.data.total : 0;
     setCount('stat-albums', albumTotal);
     setCount('scan-total-albums', albumTotal);
+  } else if (!albumsR.expired) {
+    failed = true;
+    lastDetail = lastDetail || albumsR.detail;
+    document.getElementById('stat-albums').textContent = '—';
+    document.getElementById('scan-total-albums').textContent = '—';
   }
-  const artists = await api('GET', '/getall/artists?limit=500');
-  if (artists?.items) {
-    if (!libraryLoaded) allArtists = artists.items;
-    const artistTotal = Number.isFinite(artists.total) ? artists.total : allArtists.length;
+
+  const artistsR = await apiDetailed('GET', '/getall/artists?limit=1');
+  if (artistsR.ok && artistsR.data?.items) {
+    const artistTotal = Number.isFinite(artistsR.data.total) ? artistsR.data.total : 0;
     setCount('stat-artists', artistTotal);
     setCount('scan-total-artists', artistTotal);
+  } else if (!artistsR.expired) {
+    failed = true;
+    lastDetail = lastDetail || artistsR.detail;
+    document.getElementById('stat-artists').textContent = '—';
+    document.getElementById('scan-total-artists').textContent = '—';
   }
+
   // Users
-  const usersData = await api('GET', '/users/list');
-  if (usersData) {
-    const users = usersArray(usersData);
+  const usersR = await apiDetailed('GET', '/users/list');
+  if (usersR.ok && usersR.data) {
+    const users = usersArray(usersR.data);
     document.getElementById('stat-users').textContent = users.length;
     renderUsers(users);
+  } else if (!usersR.expired) {
+    failed = true;
+    lastDetail = lastDetail || usersR.detail;
+    document.getElementById('stat-users').textContent = '—';
+  }
+
+  if (failed) {
+    const recent = document.getElementById('recent-songs');
+    if (recent) recent.innerHTML = dashboardErrorHtml(lastDetail);
   }
 }
 
@@ -1470,18 +1847,31 @@ const pageNames = {
   users: 'Utilisateurs', scan: 'Scanner', stats: 'Statistiques'
 };
 
-function showPage(name) {
-  document.querySelectorAll('[id^="page-"]').forEach(el => el.style.display = 'none');
-  document.getElementById('page-' + name).style.display = '';
-  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-  event?.currentTarget?.classList.add('active');
+function showPage(name, el) {
+  const target = document.getElementById('page-' + name);
+  if (!target) return;
+  document.querySelectorAll('[id^="page-"]').forEach(node => node.style.display = 'none');
+  target.style.display = '';
+  const navItem = el && el.classList?.contains('nav-item')
+    ? el
+    : document.querySelector(`.nav-item[data-page="${name}"]`);
+  document.querySelectorAll('.nav-item').forEach(node => {
+    const isActive = node === navItem;
+    node.classList.toggle('active', isActive);
+    if (isActive) node.setAttribute('aria-current', 'page');
+    else node.removeAttribute('aria-current');
+  });
   document.getElementById('page-title').textContent = pageNames[name] || name;
   currentPage = name;
 
   if (name === 'library') {
-    filteredSongs = allSongs;
-    renderLibrary();
-    if (!libraryLoaded) loadFullLibrary();
+    renderAllLibTabs();
+    if (scanRunning) {
+      updateLibraryNotice();
+    } else {
+      ensureLibraryTab(currentLibTab);
+      updateLibraryNotice();
+    }
   }
   if (name === 'stats') loadStats();
   if (name === 'scan') checkScanStatus();
@@ -1492,176 +1882,413 @@ function showPage(name) {
 //  BIBLIOTHÈQUE
 // ════════════════════════════════════════════════════
 
-// Récupère toutes les pages d'un endpoint paginé (le serveur plafonne chaque
-// réponse : 1000 titres, 500 albums/artistes). Renvoie null en cas d'échec.
-async function fetchAllPages(path, limit) {
-  const items = [];
-  let start = 0;
-  for (let guard = 0; guard < 500; guard++) {
-    const data = await api('GET', `${path}?start=${start}&limit=${limit}`);
-    if (!data || !Array.isArray(data.items)) return null;
-    items.push(...data.items);
-    const total = Number.isFinite(data.total) ? data.total : null;
-    if (data.items.length < limit) break;
-    start += data.items.length;
-    if (total !== null && start >= total) break;
+const LIB_UI = {
+  songs: { tbody: 'songs-tbody', count: 'songs-count', error: 'songs-error', prev: 'prev-btn', next: 'next-btn', info: 'page-info', more: 'songs-more', all: 'songs-all', cols: 7 },
+  albums: { tbody: 'albums-tbody', count: 'albums-count', error: 'albums-error', prev: 'albums-prev', next: 'albums-next', info: 'albums-page-info', more: 'albums-more', all: 'albums-all', cols: 4 },
+  artists: { tbody: 'artists-tbody', count: 'artists-count', error: 'artists-error', prev: 'artists-prev', next: 'artists-next', info: 'artists-page-info', more: 'artists-more', all: 'artists-all', cols: 3 },
+};
+const LIB_LABELS = {
+  songs: ['titre', 'titres'],
+  albums: ['album', 'albums'],
+  artists: ['artiste', 'artistes'],
+};
+
+function getLibQuery() {
+  const input = document.getElementById('lib-search');
+  return input ? input.value.trim().toLowerCase() : '';
+}
+
+function filterLibItems(tab, items, q) {
+  if (!q) return items;
+  if (tab === 'songs') {
+    return items.filter(s =>
+      (s.title || '').toLowerCase().includes(q) ||
+      (s.artist || '').toLowerCase().includes(q) ||
+      (s.album || '').toLowerCase().includes(q)
+    );
   }
-  return items;
+  if (tab === 'albums') {
+    return items.filter(a =>
+      (a.title || '').toLowerCase().includes(q) ||
+      (a.artist || '').toLowerCase().includes(q)
+    );
+  }
+  return items.filter(a => (a.name || '').toLowerCase().includes(q));
 }
 
-// Charge la bibliothèque complète à la première ouverture de l'onglet.
-async function loadFullLibrary() {
-  if (libraryLoaded) return;
-  if (libraryLoading) return libraryLoading;
-  const countEl = document.getElementById('songs-count');
-  if (countEl) countEl.textContent = 'Chargement de la bibliothèque…';
+function updateLibraryNotice() {
+  const notice = document.getElementById('lib-notice');
+  if (!notice) return;
+  if (scanRunning) {
+    notice.hidden = false;
+    notice.textContent = 'Scan en cours — la bibliothèque sera rechargée automatiquement à la fin du scan.';
+  } else {
+    notice.hidden = true;
+    notice.textContent = '';
+  }
+}
 
-  libraryLoading = (async () => {
-    try {
-      const [songs, albums, artists] = await Promise.all([
-        fetchAllPages('/getall/songs', 1000),
-        fetchAllPages('/getall/albums', 500),
-        fetchAllPages('/getall/artists', 500),
-      ]);
-      let complete = true;
-      if (songs) allSongs = songs; else complete = false;
-      if (albums) allAlbums = albums; else complete = false;
-      if (artists) allArtists = artists; else complete = false;
+function resetLibraryState() {
+  for (const tab of Object.keys(libState)) libState[tab] = emptyLibState();
+  renderAllLibTabs();
+}
 
-      filteredSongs = allSongs;
-      libPage = 0;
-      renderLibrary();
-      renderAlbums();
-      renderArtistsLib();
-      if (!complete && countEl) {
-        countEl.textContent = 'Bibliothèque partiellement chargée — rechargez la page.';
-        return;
-      }
-      libraryLoaded = true;
-    } finally {
-      libraryLoading = null;
+function renderLibError(tab) {
+  const st = libState[tab];
+  const el = document.getElementById(LIB_UI[tab].error);
+  if (!el) return;
+  if (!st.error) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = `<span>${esc(st.error)}</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="loadLibraryTab('${tab}')">Réessayer</button>`;
+}
+
+function renderLibTab(tab) {
+  const st = libState[tab];
+  if (!st) return;
+  const ui = LIB_UI[tab];
+  const q = getLibQuery();
+  const filtered = filterLibItems(tab, st.items, q);
+  const pageSize = LIB_PAGE_SIZE[tab];
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  if (st.page >= totalPages) st.page = totalPages - 1;
+  if (st.page < 0) st.page = 0;
+  const start = st.page * pageSize;
+  const pageItems = filtered.slice(start, start + pageSize);
+  const total = Number.isFinite(st.total) ? st.total : st.items.length;
+
+  renderLibError(tab);
+
+  // Compteur « X sur Y »
+  const countEl = document.getElementById(ui.count);
+  if (countEl) {
+    const [singular, plural] = LIB_LABELS[tab];
+    const noun = total === 1 ? singular : plural;
+    if (!st.loaded) {
+      countEl.textContent = st.loading ? 'Chargement…' : (st.error ? 'Erreur de chargement' : 'Non chargé');
+    } else {
+      const loadedTxt = st.items.length.toLocaleString('fr');
+      const totalTxt = total.toLocaleString('fr');
+      countEl.textContent = `${loadedTxt} sur ${totalTxt} ${noun}${q ? ` — ${filtered.length.toLocaleString('fr')} résultat${filtered.length === 1 ? '' : 's'}` : ''}`;
     }
-  })();
-  return libraryLoading;
+  }
+
+  const tbody = document.getElementById(ui.tbody);
+  if (tbody) {
+    if (!st.loaded && !pageItems.length) {
+      let msg = st.loading ? 'Chargement…' : (st.error ? 'Impossible de charger les données.' : 'Non chargé.');
+      if (scanRunning) msg = 'Scan en cours — rechargement à la fin du scan.';
+      tbody.innerHTML = `<tr><td colspan="${ui.cols}" style="text-align:center;padding:2rem;color:var(--text3)">${esc(msg)}</td></tr>`;
+    } else if (!pageItems.length) {
+      const msg = q ? 'Aucun résultat' : (tab === 'songs' ? 'Aucun titre' : tab === 'albums' ? 'Aucun album' : 'Aucun artiste');
+      tbody.innerHTML = `<tr><td colspan="${ui.cols}" style="text-align:center;padding:2rem;color:var(--text3)">${esc(msg)}</td></tr>`;
+    } else if (tab === 'songs') {
+      tbody.innerHTML = pageItems.map((s, i) => {
+        const title = String(s.title ?? '');
+        const artist = String(s.artist ?? '');
+        const album = String(s.album ?? '');
+        return `
+        <tr>
+          <td class="td-muted">${esc(String(start + i + 1))}</td>
+          <td><div class="cell-ellipsis cell-ellipsis-title" title="${esc(title)}">${esc(s.title)}</div></td>
+          <td class="td-muted cell-ellipsis" style="max-width:160px" title="${esc(artist)}">${esc(s.artist)}</td>
+          <td class="td-muted cell-ellipsis" style="max-width:160px" title="${esc(album)}">${esc(s.album)}</td>
+          <td class="td-muted">${esc(fmtDur(Number(s.duration) || 0))}</td>
+          <td>${audioFormatBadge(s.format)}</td>
+          <td class="td-muted">${s.bitrate ? esc(String(s.bitrate)) + 'kbps' : '—'}</td>
+        </tr>`;
+      }).join('');
+    } else if (tab === 'albums') {
+      tbody.innerHTML = pageItems.map(a => {
+        const title = String(a.title ?? '');
+        const artist = String(a.artist ?? '');
+        return `
+        <tr>
+          <td><div style="font-weight:500" class="cell-ellipsis" title="${esc(title)}">${esc(a.title)}</div></td>
+          <td class="td-muted cell-ellipsis" style="max-width:200px" title="${esc(artist)}">${esc(a.artist)}</td>
+          <td class="td-muted">${esc(a.date ?? '—')}</td>
+          <td class="td-muted">${esc(String(Number(a.count) || 0))}</td>
+        </tr>`;
+      }).join('');
+    } else {
+      tbody.innerHTML = pageItems.map(a => {
+        const name = String(a.name ?? '');
+        return `
+        <tr>
+          <td><div style="font-weight:500" class="cell-ellipsis" title="${esc(name)}">${esc(a.name)}</div></td>
+          <td class="td-muted">${esc(String(Number(a.albumcount) || 0))}</td>
+          <td class="td-muted">${esc(String(Number(a.trackcount) || 0))}</td>
+        </tr>`;
+      }).join('');
+    }
+  }
+
+  const info = document.getElementById(ui.info);
+  if (info) info.textContent = st.loaded ? `Page ${st.page + 1} / ${totalPages}` : '';
+  const prev = document.getElementById(ui.prev);
+  const next = document.getElementById(ui.next);
+  if (prev) prev.disabled = !st.loaded || st.loading || st.page === 0;
+  if (next) next.disabled = !st.loaded || st.loading || st.page >= totalPages - 1;
+
+  const more = document.getElementById(ui.more);
+  const all = document.getElementById(ui.all);
+  const showLoadMore = st.loaded && !st.complete;
+  if (more) {
+    more.hidden = !showLoadMore;
+    more.disabled = st.loading;
+    more.textContent = st.loading && !st.loadingAll ? 'Chargement…' : 'Charger la suite';
+  }
+  if (all) {
+    all.hidden = !showLoadMore;
+    all.disabled = st.loading;
+    all.textContent = st.loading && st.loadingAll ? 'Chargement…' : 'Charger toute la bibliothèque';
+  }
 }
+
+function renderAllLibTabs() {
+  for (const tab of Object.keys(libState)) renderLibTab(tab);
+}
+
+async function loadLibraryTab(tab, opts = {}) {
+  const st = libState[tab];
+  if (!st || st.loading) return false;
+  if (st.complete && !opts.force) return true;
+  // Pendant un scan, on évite de charger des pages potentiellement incohérentes.
+  if (scanRunning && !opts.force) {
+    updateLibraryNotice();
+    renderLibTab(tab);
+    return false;
+  }
+  st.loading = true;
+  st.loadingAll = !!opts.all;
+  st.error = '';
+  renderLibTab(tab);
+  let guard = 0;
+  try {
+    do {
+      const url = `${LIB_ENDPOINT[tab]}&start=${st.items.length}&limit=${LIB_PAGE_SIZE[tab]}`;
+      const r = await apiDetailed('GET', url);
+      if (!r.ok) {
+        if (!r.expired) st.error = r.detail || 'Impossible de charger la bibliothèque.';
+        break;
+      }
+      const d = r.data || {};
+      const items = Array.isArray(d.items) ? d.items : [];
+      st.items.push(...items);
+      st.loaded = true;
+      if (Number.isFinite(d.total)) st.total = d.total;
+      else if (st.total === null) st.total = st.items.length;
+      if (st.items.length >= (st.total ?? Infinity) || items.length < LIB_PAGE_SIZE[tab]) {
+        st.complete = true;
+      }
+      renderLibTab(tab);
+      guard++;
+      if (!opts.all) break;
+    } while (!st.complete && guard < 500);
+    if (guard >= 500) st.complete = true;
+  } catch (_) {
+    st.error = 'Erreur inattendue lors du chargement.';
+  } finally {
+    st.loading = false;
+    st.loadingAll = false;
+    renderLibTab(tab);
+  }
+  return !st.error;
+}
+
+function ensureLibraryTab(tab) {
+  const st = libState[tab];
+  if (!st || st.loaded || st.loading || st.error) return;
+  loadLibraryTab(tab);
+}
+
+function loadMore(tab) { return loadLibraryTab(tab); }
+function loadAll(tab) { return loadLibraryTab(tab, { all: true }); }
 
 function libTab(tab, el) {
+  if (!libState[tab]) return;
   currentLibTab = tab;
-  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-  el.classList.add('active');
+  document.querySelectorAll('[data-lib-tab]').forEach(t => {
+    const active = t.dataset.libTab === tab;
+    t.classList.toggle('active', active);
+    t.setAttribute('aria-selected', active ? 'true' : 'false');
+    t.tabIndex = active ? 0 : -1;
+  });
   document.getElementById('lib-songs').style.display = tab === 'songs' ? '' : 'none';
   document.getElementById('lib-albums').style.display = tab === 'albums' ? '' : 'none';
   document.getElementById('lib-artists').style.display = tab === 'artists' ? '' : 'none';
-  if (tab === 'albums') renderAlbums();
-  if (tab === 'artists') renderArtistsLib();
+  renderLibTab(tab);
+  if (scanRunning) updateLibraryNotice();
+  else ensureLibraryTab(tab);
+  if (el && typeof el.focus === 'function') el.focus();
 }
 
+let libSearchTimer = null;
 function libSearch() {
-  const q = document.getElementById('lib-search').value.toLowerCase();
-  if (!q) { filteredSongs = allSongs; }
-  else {
-    filteredSongs = allSongs.filter(s =>
-      (s.title||'').toLowerCase().includes(q) ||
-      (s.artist||'').toLowerCase().includes(q) ||
-      (s.album||'').toLowerCase().includes(q)
-    );
-  }
-  libPage = 0;
-  renderLibrary();
+  for (const tab of Object.keys(libState)) libState[tab].page = 0;
+  renderAllLibTabs();
+}
+function scheduleLibSearch() {
+  if (libSearchTimer) clearTimeout(libSearchTimer);
+  libSearchTimer = setTimeout(() => { libSearchTimer = null; libSearch(); }, 250);
 }
 
-function renderLibrary() {
-  const start = libPage * PAGE_SIZE;
-  const page = filteredSongs.slice(start, start + PAGE_SIZE);
-  const total = filteredSongs.length;
-  document.getElementById('songs-count').textContent =
-    `${total.toLocaleString('fr')} titre${total !== 1 ? 's' : ''} ${filteredSongs !== allSongs ? '(filtré)' : ''}`;
-
-  const tbody = document.getElementById('songs-tbody');
-  if (!page.length) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text3)">Aucun résultat</td></tr>`;
-  } else {
-    tbody.innerHTML = page.map((s, i) => `
-      <tr>
-        <td class="td-muted">${start + i + 1}</td>
-        <td><div style="font-weight:500;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.title)}</div></td>
-        <td class="td-muted" style="max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.artist)}</td>
-        <td class="td-muted" style="max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.album)}</td>
-        <td class="td-muted">${fmtDur(s.duration||0)}</td>
-        <td>${audioFormatBadge(s.format)}</td>
-        <td class="td-muted">${s.bitrate ? s.bitrate+'kbps' : '—'}</td>
-      </tr>`).join('');
-  }
-
-  const totalPages = Math.ceil(total / PAGE_SIZE);
-  document.getElementById('page-info').textContent = `Page ${libPage+1} / ${totalPages || 1}`;
-  document.getElementById('prev-btn').disabled = libPage === 0;
-  document.getElementById('next-btn').disabled = libPage >= totalPages - 1;
+function libPageBy(tab, delta) {
+  const st = libState[tab];
+  if (!st || !st.loaded) return;
+  const q = getLibQuery();
+  const filtered = filterLibItems(tab, st.items, q);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / LIB_PAGE_SIZE[tab]));
+  const nextPage = st.page + delta;
+  if (nextPage < 0 || nextPage >= totalPages) return;
+  st.page = nextPage;
+  renderLibTab(tab);
 }
-
-function libPrev() { if (libPage > 0) { libPage--; renderLibrary(); } }
-function libNext() {
-  if ((libPage+1) * PAGE_SIZE < filteredSongs.length) { libPage++; renderLibrary(); }
-}
-
-function renderAlbums() {
-  const q = document.getElementById('lib-search').value.toLowerCase();
-  const list = q ? allAlbums.filter(a =>
-    (a.title||'').toLowerCase().includes(q) || (a.artist||'').toLowerCase().includes(q)
-  ) : allAlbums;
-  document.getElementById('albums-tbody').innerHTML = list.map(a => `
-    <tr>
-      <td><div style="font-weight:500">${esc(a.title)}</div></td>
-      <td class="td-muted">${esc(a.artist)}</td>
-      <td class="td-muted">${a.date||'—'}</td>
-      <td class="td-muted">${a.count||0}</td>
-    </tr>`).join('') || '<tr><td colspan="4" style="text-align:center;padding:2rem;color:var(--text3)">Aucun album</td></tr>';
-}
-
-function renderArtistsLib() {
-  const q = document.getElementById('lib-search').value.toLowerCase();
-  const list = q ? allArtists.filter(a => (a.name||'').toLowerCase().includes(q)) : allArtists;
-  document.getElementById('artists-tbody').innerHTML = list.map(a => `
-    <tr>
-      <td><div style="font-weight:500">${esc(a.name)}</div></td>
-      <td class="td-muted">${a.albumcount||0}</td>
-      <td class="td-muted">${a.trackcount||0}</td>
-    </tr>`).join('') || '<tr><td colspan="3" style="text-align:center;padding:2rem;color:var(--text3)">Aucun artiste</td></tr>';
-}
+function libPrev() { libPageBy('songs', -1); }
+function libNext() { libPageBy('songs', 1); }
+function libPrevTab(tab) { libPageBy(tab, -1); }
+function libNextTab(tab) { libPageBy(tab, 1); }
 
 function renderRecentSongs(songs) {
+  const box = document.getElementById('recent-songs');
+  if (!box) return;
   if (!songs.length) {
-    document.getElementById('recent-songs').innerHTML = `<div class="empty-state"><p>Aucune musique indexée — lancez un scan</p></div>`;
+    box.innerHTML = `<div class="empty-state"><p>Aucune musique indexée — lancez un scan</p></div>`;
     return;
   }
-  document.getElementById('recent-songs').innerHTML = `
+  box.innerHTML = `
     <div class="table-wrap">
       <table>
         <thead><tr><th>Titre</th><th>Artiste</th><th>Album</th><th>Durée</th><th>Format</th></tr></thead>
-        <tbody>${songs.map(s => `
+        <tbody>${songs.map(s => {
+          const title = String(s.title ?? '');
+          const artist = String(s.artist ?? '');
+          const album = String(s.album ?? '');
+          return `
           <tr>
-            <td style="font-weight:500;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.title)}</td>
-            <td class="td-muted">${esc(s.artist)}</td>
-            <td class="td-muted">${esc(s.album)}</td>
-            <td class="td-muted">${fmtDur(s.duration||0)}</td>
+            <td style="font-weight:500" class="cell-ellipsis-title" title="${esc(title)}">${esc(s.title)}</td>
+            <td class="td-muted" title="${esc(artist)}">${esc(s.artist)}</td>
+            <td class="td-muted" title="${esc(album)}">${esc(s.album)}</td>
+            <td class="td-muted">${esc(fmtDur(Number(s.duration) || 0))}</td>
             <td>${audioFormatBadge(s.format)}</td>
-          </tr>`).join('')}
+          </tr>`;
+        }).join('')}
         </tbody>
       </table>
     </div>`;
 }
 
+function renderRecentSongsError(msg) {
+  const box = document.getElementById('recent-songs');
+  if (!box) return;
+  box.innerHTML = dashboardErrorHtml(msg || 'Impossible de charger les derniers titres.');
+}
+
+function csvCell(value) {
+  let text = String(value ?? '');
+  // Neutralise les formules interprétées par Excel/LibreOffice (CSV injection).
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+
 function exportCSV() {
-  const data = filteredSongs;
-  const rows = [['Titre','Artiste','Album','Durée','Format','Bitrate']];
+  const st = libState.songs;
+  if (!st.loaded) {
+    toast("Bibliothèque non chargée — ouvrez l'onglet Bibliothèque avant l'export.", 'error');
+    return;
+  }
+  if (!st.complete) {
+    const total = Number.isFinite(st.total) ? st.total : '?';
+    toast(`Bibliothèque partiellement chargée (${st.items.length} sur ${total}) — utilisez « Charger toute la bibliothèque » avant l'export.`, 'error');
+    return;
+  }
+  const data = filterLibItems('songs', st.items, getLibQuery());
+  const rows = [['Titre', 'Artiste', 'Album', 'Durée', 'Format', 'Bitrate']];
   data.forEach(s => rows.push([
-    s.title, s.artist, s.album, fmtDur(s.duration||0), s.format||'', (s.bitrate||'')
+    s.title, s.artist, s.album, fmtDur(Number(s.duration) || 0), s.format || '', s.bitrate || ''
   ]));
-  const csv = rows.map(r => r.map(c => `"${(c||'').replace(/"/g,'""')}"`).join(',')).join('\n');
+  // BOM UTF-8 pour qu'Excel affiche correctement les accents.
+  const csv = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-  a.download = 'askariserver_library.csv'; a.click();
-  toast('Export CSV téléchargé');
+  a.href = url;
+  a.download = 'askariserver_library.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  toast(`Export CSV téléchargé (${data.length} titre${data.length > 1 ? 's' : ''})`);
+}
+
+// ════════════════════════════════════════════════════
+//  MODALES (accessibilité : dialogue, focus trap, Échap, restitution du focus)
+// ════════════════════════════════════════════════════
+function openModal(id, openerEl) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (activeModal && activeModal !== id) closeModal(activeModal, true);
+  if (!modalOpeners.has(id)) {
+    modalOpeners.set(id, openerEl || document.activeElement);
+  }
+  activeModal = id;
+  el.style.display = 'flex';
+}
+function inviteNeedsConfirm() {
+  const result = document.getElementById('invite-result');
+  const code = document.getElementById('invite-code');
+  return !!(result && result.style.display !== 'none' && !inviteResultCopied &&
+            code && code.textContent && code.textContent !== '—');
+}
+function closeModal(id, force = false) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!force && id === 'modal-invite-user' && inviteNeedsConfirm()) {
+    const ok = confirm("Le code d'invitation n'a pas été copié. Fermer quand même ?\n\nVous pourrez le revoir depuis la liste des invitations en attente tant qu'elle n'expire pas.");
+    if (!ok) return;
+  }
+  el.style.display = 'none';
+  if (activeModal === id) activeModal = null;
+  const opener = modalOpeners.get(id);
+  modalOpeners.delete(id);
+  if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+    opener.focus();
+  }
+}
+function closeModalOutside(e, id) {
+  if (id === 'modal-invite-user') return;
+  if (e.target.id === id) closeModal(id);
+}
+document.addEventListener('keydown', e => {
+  if (!activeModal) return;
+  const modal = document.getElementById(activeModal);
+  if (!modal) { activeModal = null; return; }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeModal(activeModal);
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const focusables = Array.from(modal.querySelectorAll(
+    'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter(el => el.getClientRects().length > 0);
+  if (!focusables.length) { e.preventDefault(); return; }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const cur = document.activeElement;
+  if (e.shiftKey) {
+    if (cur === first || !modal.contains(cur)) { e.preventDefault(); last.focus(); }
+  } else if (cur === last || !modal.contains(cur)) {
+    e.preventDefault(); first.focus();
+  }
+});
+
+function showErr(el, msg) {
+  el.textContent = msg;
+  el.style.display = 'block';
 }
 
 // ════════════════════════════════════════════════════
@@ -1669,12 +2296,15 @@ function exportCSV() {
 // ════════════════════════════════════════════════════
 async function loadUsers() {
   loadInvites();
-  const data = await api('GET', '/users/list');
-  if (data) { renderUsers(data); return; }
+  const r = await apiDetailed('GET', '/users/list');
+  if (r.ok && r.data) { renderUsers(r.data); return; }
+  if (r.expired) return;
   const tbody = document.getElementById('users-tbody');
   if (tbody) tbody.innerHTML =
-    '<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text3)">'
-    + 'Impossible de charger les utilisateurs. Rechargez la page ou reconnectez-vous.</td></tr>';
+    `<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text3)">
+      ${esc(r.detail || 'Impossible de charger les utilisateurs.')}
+      <div style="margin-top:.6rem"><button type="button" class="btn btn-ghost btn-sm" onclick="loadUsers()">Réessayer</button></div>
+    </td></tr>`;
 }
 
 // `/users/list` répond `{ users: [...] }` : on tolère aussi un tableau brut
@@ -1689,205 +2319,315 @@ function renderUsers(payload) {
   const tbody = document.getElementById('users-tbody');
   if (!tbody) return;
   const me = localStorage.getItem('askari_user');
-  tbody.innerHTML = users.map(u => `
+  tbody.innerHTML = users.map(u => {
+    const username = String(u.username ?? '');
+    const email = String(u.email ?? '');
+    const initial = (Array.from(username || '?')[0] || '?').toUpperCase();
+    return `
     <tr>
-      <td style="padding:.8rem 1rem">
-        <div style="display:flex;align-items:center;gap:8px">
-          <div style="width:32px;height:32px;background:linear-gradient(135deg,var(--accent),var(--accent2));border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;flex-shrink:0">
-            ${(u.username||'?')[0].toUpperCase()}
-          </div>
-          <div>
-            <div style="font-weight:500">${esc(u.username)}</div>
-            ${u.username === me ? '<div style="font-size:11px;color:var(--text3)">Vous</div>' : ''}
+      <td class="user-cell-btn">
+        <div class="user-cell">
+          <div class="initial-badge" aria-hidden="true">${esc(initial)}</div>
+          <div style="min-width:0">
+            <div style="font-weight:500" class="cell-ellipsis" title="${esc(username)}">${esc(u.username)}</div>
+            ${username === me ? '<div style="font-size:11px;color:var(--text3)">Vous</div>' : ''}
           </div>
         </div>
       </td>
-      <td class="td-muted" style="max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${u.email ? esc(u.email) : ''}">${u.email ? esc(u.email) : '—'}</td>
+      <td class="td-muted user-email-cell cell-ellipsis" title="${esc(email)}">${email ? esc(email) : '—'}</td>
       <td>
         <span class="badge ${u.role === 'admin' ? 'badge-purple' : 'badge-blue'}">
           ${u.role === 'admin' ? 'Admin' : 'Utilisateur'}
         </span>
       </td>
-      <td class="td-muted">${fmtDate(u.last_seen)}</td>
+      <td class="td-muted">${esc(fmtDate(u.last_seen))}</td>
       <td><span class="badge ${u.is_active ? 'badge-green' : 'badge-red'}">${u.is_active ? 'Actif' : 'Inactif'}</span></td>
       <td>
-        <button class="btn btn-sm ${u.can_download ? 'btn-success' : 'btn-ghost'}"
-                onclick="toggleDownload(${Number(u.id)},${u.can_download ? 'false' : 'true'},${jsq(u.username)})"
+        <button type="button" class="btn btn-sm ${u.can_download ? 'btn-success' : 'btn-ghost'}"
+                aria-pressed="${u.can_download ? 'true' : 'false'}"
+                onclick="toggleDownload(${Number(u.id)},${u.can_download ? 'false' : 'true'},${jsq(username)},this)"
                 title="${u.can_download ? 'Retirer le droit de télécharger' : 'Autoriser le téléchargement'}">
           ${u.can_download ? 'Autorisé' : 'Bloqué'}
         </button>
       </td>
       <td>
-        ${u.username !== me ? `<button class="btn btn-danger btn-sm" onclick="deleteUser(${Number(u.id)},${jsq(u.username)})">Gérer</button>` : '<span style="color:var(--text3);font-size:12px">—</span>'}
+        <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+          ${!u.is_active ? `<button type="button" class="btn btn-success btn-sm" onclick="activateUser(${Number(u.id)},${jsq(username)},this)">Réactiver</button>` : ''}
+          ${u.username !== me ? `<button type="button" class="btn btn-danger btn-sm" onclick="deleteUser(${Number(u.id)},${jsq(username)})">Gérer</button>` : (u.is_active ? '<span style="color:var(--text3);font-size:12px">—</span>' : '')}
+        </div>
       </td>
-    </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text3)">Aucun utilisateur</td></tr>';
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text3)">Aucun utilisateur</td></tr>';
 }
 
 // Autorise ou retire le droit de télécharger (PATCH /users/{id}/permissions).
-async function toggleDownload(id, allow, name) {
-  const r = await api('PATCH', `/users/${id}/permissions?can_download=${allow}`);
-  if (r?.ok) {
+async function toggleDownload(id, allow, name, btn) {
+  if (btn) btn.disabled = true;
+  const r = await apiDetailed('PATCH', `/users/${id}/permissions?can_download=${allow}`);
+  if (btn) btn.disabled = false;
+  if (r.ok && r.data?.ok !== false) {
     toast(`Téléchargement ${allow ? 'autorisé' : 'bloqué'} pour "${name}"`, 'info');
     loadUsers();
-  } else {
-    toast('Impossible de modifier la permission', 'error');
+  } else if (!r.expired) {
+    toast(r.detail || 'Impossible de modifier la permission', 'error',
+      { label: 'Réessayer', fn: () => toggleDownload(id, allow, name) });
+  }
+}
+
+// Réactive un compte désactivé (PATCH /users/{id}/activate).
+async function activateUser(id, name, btn) {
+  if (btn) btn.disabled = true;
+  const r = await apiDetailed('PATCH', `/users/${id}/activate`);
+  if (btn) btn.disabled = false;
+  if (r.ok && r.data?.ok !== false) {
+    toast(`Utilisateur "${name}" réactivé`, 'success');
+    loadUsers();
+  } else if (!r.expired) {
+    toast(r.detail || "Impossible de réactiver cet utilisateur", 'error',
+      { label: 'Réessayer', fn: () => activateUser(id, name) });
   }
 }
 
 // ── Invitations ───────────────────────────────────────────────────────────────
 
-function openInviteModal() {
-  document.getElementById('invite-error').style.display = 'none';
-  document.getElementById('invite-result').style.display = 'none';
-  document.getElementById('invite-email').value = '';
-  openModal('modal-invite-user');
-  setTimeout(() => document.getElementById('invite-email').focus(), 50);
+// Alignée sur app/validation.py (serveur) : un seul @, pas d'espaces,
+// points interdits aux extrémités et doublés, domaine avec point, ≤ 200 caractères.
+function isValidEmail(raw) {
+  const email = String(raw || '').trim().toLowerCase();
+  if (!email || email.length > 200) return false;
+  if (email.split('@').length !== 2) return false;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return false;
+  const [local, domain] = email.split('@');
+  if (!local || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (!domain || domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  return true;
 }
 
-// Variante d'`api()` qui conserve le message d'erreur renvoyé par le serveur.
-async function apiDetailed(method, path, body) {
-  try {
-    const r = await fetch(API + path, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    let data = null;
-    try { data = await r.json(); } catch (_) { /* réponse vide */ }
-    return {
-      ok: r.ok, status: r.status, data,
-      detail: typeof data?.detail === 'string' ? data.detail : '',
-    };
-  } catch (_) {
-    return { ok: false, status: 0, data: null, detail: '' };
+function inviteNoteText(d) {
+  let text;
+  if (d.email_sent) {
+    text = `Email envoyé à ${d.email || ''}.`;
+  } else if (!d.smtp_configured) {
+    text = 'SMTP non configuré : copiez le lien et envoyez-le vous-même.';
+  } else {
+    text = "L'email n'a pas pu être envoyé (SMTP en échec) : copiez le lien ci-dessous et transmettez-le vous-même.";
+  }
+  if (d.expires_at) text += ` Expire le ${fmtDate(d.expires_at)}.`;
+  return text;
+}
+
+function showInviteResult(d) {
+  const errEl = document.getElementById('invite-error');
+  if (errEl) errEl.style.display = 'none';
+  document.getElementById('invite-code').textContent = d.code || '—';
+  document.getElementById('invite-link').textContent = d.url || '—';
+  const note = document.getElementById('invite-note');
+  note.textContent = inviteNoteText(d);
+  note.style.color = d.email_sent ? 'var(--green)' : (d.smtp_configured ? 'var(--red)' : 'var(--amber)');
+  document.getElementById('invite-result').style.display = 'block';
+  inviteResultCopied = false;
+  for (const id of ['invite-copy-code', 'invite-copy-link']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.textContent = btn.dataset.copyBase || btn.textContent;
   }
 }
 
+function rememberInviteSecret(d, fallbackEmail) {
+  const email = String(d.email || fallbackEmail || '').trim();
+  if (!email || !d.code) return;
+  inviteSecrets.set(email.toLowerCase(), {
+    email,
+    code: d.code,
+    url: d.url || '',
+    expires_at: d.expires_at || null,
+    email_sent: !!d.email_sent,
+    smtp_configured: !!d.smtp_configured,
+  });
+}
+
+function openInviteModal() {
+  const errEl = document.getElementById('invite-error');
+  errEl.style.display = 'none';
+  document.getElementById('invite-result').style.display = 'none';
+  document.getElementById('invite-email').value = '';
+  inviteResultCopied = false;
+  openModal('modal-invite-user', document.activeElement);
+  setTimeout(() => document.getElementById('invite-email')?.focus(), 50);
+}
+
+function viewInviteSecret(email, opener) {
+  const secret = inviteSecrets.get(String(email || '').toLowerCase());
+  if (!secret) {
+    toast('Code indisponible — renvoyez une invitation pour en générer un nouveau.', 'error');
+    return;
+  }
+  if (activeModal !== 'modal-invite-user') {
+    openModal('modal-invite-user', opener || document.activeElement);
+  }
+  showInviteResult(secret);
+  const copyBtn = document.querySelector('#invite-result .btn');
+  if (copyBtn) copyBtn.focus();
+}
+
 async function sendInvite() {
-  const email = document.getElementById('invite-email').value.trim();
+  const emailInput = document.getElementById('invite-email');
+  const email = emailInput.value.trim();
   const errEl = document.getElementById('invite-error');
   errEl.style.display = 'none';
 
-  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+  if (!isValidEmail(email)) {
     showErr(errEl, 'Adresse email invalide');
+    emailInput.focus();
     return;
   }
 
   const btn = document.getElementById('invite-submit');
+  if (btn.disabled) return;
   btn.disabled = true;
   btn.textContent = 'Génération…';
-
-  const r = await apiDetailed('POST', '/users/invitations', { email });
-  btn.disabled = false;
-  btn.textContent = 'Générer et envoyer';
+  let r;
+  try {
+    r = await apiDetailed('POST', '/users/invitations', { email });
+  } catch (_) {
+    r = { ok: false, status: 0, detail: 'Erreur inattendue lors de la génération.' };
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Générer et envoyer';
+  }
 
   if (!r.ok) {
+    if (r.expired) return;
     showErr(errEl, r.detail || "Impossible de générer l'invitation");
     return;
   }
 
-  const d = r.data || {};
-  document.getElementById('invite-code').textContent = d.code || '—';
-  document.getElementById('invite-link').textContent = d.url || '—';
-  const note = document.getElementById('invite-note');
-  if (d.email_sent) {
-    note.textContent = `Email envoyé à ${d.email}.`;
-    note.style.color = 'var(--green)';
-  } else if (!d.smtp_configured) {
-    note.textContent = 'SMTP non configuré : copiez le lien et envoyez-le vous-même.';
-    note.style.color = 'var(--amber)';
-  } else {
-    note.textContent = "L'email n'a pas pu être envoyé : copiez le lien ci-dessous.";
-    note.style.color = 'var(--amber)';
-  }
-  document.getElementById('invite-result').style.display = 'block';
-  document.getElementById('invite-email').value = '';
-  toast('Invitation générée', 'info');
+  const d = { ...(r.data || {}), email: r.data?.email || email };
+  rememberInviteSecret(d, email);
+  showInviteResult(d);
+  emailInput.value = '';
+  toast(d.email_sent ? 'Invitation générée et envoyée' : 'Invitation générée — email non envoyé',
+        d.email_sent ? 'info' : 'error');
   loadInvites();
+  const copyBtn = document.querySelector('#invite-result .btn');
+  if (copyBtn) copyBtn.focus();
 }
 
-async function copyText(text, label) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast(label + ' copié', 'info');
-  } catch (_) {
-    toast('Copie impossible — sélectionnez le texte manuellement', 'error');
+function markCopyButton(btn, label) {
+  if (!btn) return;
+  btn.textContent = label + ' copié ✓';
+  setTimeout(() => {
+    if (btn.isConnected) btn.textContent = btn.dataset.copyBase || btn.textContent;
+  }, 1800);
+}
+async function copyInviteCode(btn) {
+  const ok = await copyText(document.getElementById('invite-code').textContent, 'Code');
+  if (ok) {
+    inviteResultCopied = true;
+    markCopyButton(btn || document.getElementById('invite-copy-code'), 'Code');
   }
 }
-function copyInviteCode() {
-  copyText(document.getElementById('invite-code').textContent, 'Code');
-}
-function copyInviteLink() {
-  copyText(document.getElementById('invite-link').textContent, 'Lien');
+async function copyInviteLink(btn) {
+  const ok = await copyText(document.getElementById('invite-link').textContent, 'Lien');
+  if (ok) {
+    inviteResultCopied = true;
+    markCopyButton(btn || document.getElementById('invite-copy-link'), 'Lien');
+  }
 }
 
 async function loadInvites() {
   const box = document.getElementById('invites-list');
   if (!box) return;
-  const data = await api('GET', '/users/invitations');
-  if (!data) {
-    box.innerHTML = '<div style="font-size:12.5px;color:var(--text3)">'
-      + 'Impossible de charger les invitations.</div>';
+  const r = await apiDetailed('GET', '/users/invitations');
+  if (!r.ok) {
+    if (r.expired) return;
+    box.innerHTML = `<div class="err-retry" role="alert">
+      <span>${esc(r.detail || 'Impossible de charger les invitations.')}</span>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="loadInvites()">Réessayer</button>
+    </div>`;
     return;
   }
+  const data = r.data || {};
   const list = Array.isArray(data.invitations) ? data.invitations : [];
+  // Ne conserve en mémoire que les codes encore associés à une invitation en attente.
+  const pendingEmails = new Set(list.map(inv => String(inv.email || '').toLowerCase()));
+  for (const key of Array.from(inviteSecrets.keys())) {
+    if (!pendingEmails.has(key)) inviteSecrets.delete(key);
+  }
   if (!list.length) {
     box.innerHTML = '<div style="font-size:12.5px;color:var(--text3)">'
       + 'Aucune invitation en attente.</div>';
     return;
   }
-  box.innerHTML = list.map(inv => `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:10px 12px;background:var(--s1);border:1px solid var(--border);border-radius:8px">
+  box.innerHTML = list.map(inv => {
+    const email = String(inv.email || '');
+    const hasSecret = inviteSecrets.has(email.toLowerCase());
+    return `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:10px 12px;background:var(--s1);border:1px solid var(--border);border-radius:8px;margin-bottom:.5rem">
       <div style="min-width:0">
-        <div style="font-size:13px;font-weight:500;word-break:break-all">${esc(inv.email)}</div>
-        <div style="font-size:11px;color:var(--text3)">Expire le ${fmtDate(inv.expires_at)}</div>
+        <div style="font-size:13px;font-weight:500;word-break:break-all" title="${esc(email)}">${esc(inv.email)}</div>
+        <div style="font-size:11px;color:var(--text3)">Expire le ${esc(fmtDate(inv.expires_at))}</div>
       </div>
-      <div style="display:flex;gap:.4rem">
-        <button class="btn btn-ghost btn-sm" onclick="resendInvite(${jsq(inv.email)})">Renvoyer</button>
-        <button class="btn btn-danger btn-sm" onclick="revokeInvite(${Number(inv.id)},${jsq(inv.email)})">Révoquer</button>
+      <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+        ${hasSecret ? `<button type="button" class="btn btn-ghost btn-sm" onclick="viewInviteSecret(${jsq(email)}, this)">Voir le code</button>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm" onclick="resendInvite(${jsq(email)}, this)">Renvoyer</button>
+        <button type="button" class="btn btn-danger btn-sm" onclick="revokeInvite(${Number(inv.id)},${jsq(email)})">Révoquer</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
-async function resendInvite(email) {
+async function resendInvite(email, opener) {
   if (!confirm(`Renvoyer une invitation à ${email} ?\n\nL'ancien code sera invalidé.`)) return;
   const r = await apiDetailed('POST', '/users/invitations', { email });
-  if (r.ok) {
-    const sent = r.data?.email_sent;
-    toast(sent ? `Nouvelle invitation envoyée à ${email}`
-               : `Nouveau code généré pour ${email} (email non envoyé)`,
-          sent ? 'success' : 'error');
-    loadInvites();
-  } else {
-    toast(r.detail || "Impossible de renvoyer l'invitation", 'error');
+  if (!r.ok) {
+    if (r.expired) return;
+    toast(r.detail || "Impossible de renvoyer l'invitation", 'error',
+      { label: 'Réessayer', fn: () => resendInvite(email) });
+    return;
   }
+  const d = { ...(r.data || {}), email: r.data?.email || email };
+  rememberInviteSecret(d, email);
+  const modalEl = document.getElementById('modal-invite-user');
+  if (!modalEl || modalEl.style.display === 'none' || !modalEl.style.display) {
+    openModal('modal-invite-user', opener || document.activeElement);
+  }
+  showInviteResult(d);
+  const sent = !!d.email_sent;
+  toast(sent ? `Nouvelle invitation envoyée à ${email}`
+             : `Nouveau code généré pour ${email} (email non envoyé)`,
+        sent ? 'success' : 'error');
+  loadInvites();
+  const copyBtn = document.querySelector('#invite-result .btn');
+  if (copyBtn) copyBtn.focus();
 }
 
 async function revokeInvite(id, email) {
   if (!confirm(`Révoquer l'invitation de ${email} ?\n\nLe lien ne fonctionnera plus.`)) return;
-  const r = await api('DELETE', `/users/invitations/${id}`);
-  if (r?.ok) {
+  const r = await apiDetailed('DELETE', `/users/invitations/${id}`);
+  if (r.ok && r.data?.ok !== false) {
+    inviteSecrets.delete(String(email || '').toLowerCase());
     toast('Invitation révoquée', 'info');
     loadInvites();
-  } else {
-    toast("Impossible de révoquer l'invitation", 'error');
+  } else if (!r.expired) {
+    toast(r.detail || "Impossible de révoquer l'invitation", 'error',
+      { label: 'Réessayer', fn: () => revokeInvite(id, email) });
   }
 }
 
 async function deleteUser(id, name) {
   const choice = prompt(`Gestion de "${name}"\n\nQue voulez-vous faire ?\n[1] Désactiver (l'utilisateur ne pourra plus se connecter)\n[2] Supprimer définitivement (efface historique, playlists, etc.)\n\nTapez 1 ou 2 :`, "");
-  
+
   if (choice !== '1' && choice !== '2') return;
   const hardDelete = choice === '2';
-  
+
   if (hardDelete && !confirm(`ATTENTION : Êtes-vous certain de vouloir supprimer définitivement "${name}" ?`)) return;
 
-  const r = await api('DELETE', `/users/${id}?hard_delete=${hardDelete}`);
-  if (r?.ok) {
+  const r = await apiDetailed('DELETE', `/users/${id}?hard_delete=${hardDelete}`);
+  if (r.ok && r.data?.ok !== false) {
     toast(`Utilisateur "${name}" ${hardDelete ? 'supprimé définitivement' : 'désactivé'}`, 'info');
     loadUsers();
-  } else {
-    toast('Impossible de modifier cet utilisateur', 'error');
+  } else if (!r.expired) {
+    toast(r.detail || 'Impossible de modifier cet utilisateur', 'error');
   }
 }
 
@@ -1898,15 +2638,17 @@ async function changePassword() {
   if (!current) { toast('Mot de passe actuel requis', 'error'); return; }
   if (!p1) { toast('Nouveau mot de passe requis', 'error'); return; }
   if (p1 !== p2) { toast('Les mots de passe ne correspondent pas', 'error'); return; }
-  if (p1.length < 6) { toast('Mot de passe trop court (6 min)', 'error'); return; }
+  if (p1.length < 8) { toast('Mot de passe trop court (8 caractères minimum)', 'error'); return; }
+  if (new TextEncoder().encode(p1).length > 72) { toast('Mot de passe trop long (72 octets maximum)', 'error'); return; }
   if (p1 === current) { toast('Le nouveau mot de passe doit être différent', 'error'); return; }
 
-  const r = await api('POST', '/auth/admin/password', {
+  const r = await apiDetailed('POST', '/auth/admin/password', {
     current_password: current,
     new_password: p1,
   });
-  if (!r?.ok) {
-    toast('Mot de passe actuel incorrect', 'error');
+  if (!r.ok) {
+    if (r.expired) return;
+    toast(r.detail || 'Mot de passe actuel incorrect', 'error');
     return;
   }
   // Le serveur a incrémenté `token_version` : le cookie de console est déjà
@@ -1925,11 +2667,34 @@ async function changePassword() {
 // ════════════════════════════════════════════════════
 //  SCANNER
 // ════════════════════════════════════════════════════
+function scanErrorHtml(msg, retryFn) {
+  return `<div class="err-retry" role="alert">
+    <span>${esc(msg || 'Erreur du scanner.')}</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="${retryFn}">Réessayer</button>
+  </div>`;
+}
+
 async function startScan() {
-  const r = await api('POST', '/scan/start');
-  if (r) {
-    toast(r.status === 'already_running' ? 'Scan déjà en cours' : 'Scan démarré !', 'info');
+  const btn = document.getElementById('scan-btn');
+  if (btn) btn.disabled = true;
+  const r = await apiDetailed('POST', '/scan/start');
+  if (btn && !scanRunning) btn.disabled = false;
+  if (r.ok) {
+    const data = r.data || {};
+    toast(data.status === 'already_running' ? 'Scan déjà en cours' : 'Scan démarré !', 'info');
+    if (!scanRunning) {
+      scanRunning = true;
+      scanWasRunning = true;
+      resetLibraryState();
+      updateLibraryNotice();
+    }
     await checkScanStatus();
+  } else if (!r.expired) {
+    if (btn) btn.disabled = false;
+    const msg = r.detail || 'Impossible de démarrer le scan.';
+    toast(msg, 'error', { label: 'Réessayer', fn: () => startScan() });
+    const card = document.getElementById('scan-status-card');
+    if (card) card.innerHTML = scanErrorHtml(msg, 'startScan()');
   }
 }
 
@@ -1945,14 +2710,20 @@ async function applyScanStatus(r) {
   const banner = document.getElementById('scan-banner');
   const statusCard = document.getElementById('scan-status-card');
   const scanBtn = document.getElementById('scan-btn');
+  if (!r || typeof r !== 'object') return;
 
   if (r.scanning) {
-    scanWasRunning = true;
+    if (!scanRunning) {
+      scanRunning = true;
+      scanWasRunning = true;
+      resetLibraryState();
+      updateLibraryNotice();
+    }
     const prog = r.progress || r;
     const total = Number(prog.total) || 0;
     const done = Number(prog.done) || 0;
-    const current = prog.current || 'Initialisation...';
-    const pct = total > 0 ? Math.min(100, Math.round(done / total * 100)) : 0;
+    const current = String(prog.current || 'Initialisation...');
+    const pct = total > 0 ? Math.min(100, Math.max(0, Math.round(done / total * 100))) : 0;
 
     banner.classList.add('active');
     document.getElementById('scan-current').textContent = current;
@@ -1964,7 +2735,7 @@ async function applyScanStatus(r) {
     if (statusCard) statusCard.innerHTML = `
       <div style="background:rgba(124,58,237,.1);border:1px solid rgba(124,58,237,.3);border-radius:8px;padding:.75rem 1rem">
         <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:.5rem;gap:.75rem">
-          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">En cours : <strong>${esc(current)}</strong></span>
+          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(current)}">En cours : <strong>${esc(current)}</strong></span>
           <span style="color:var(--accent2);flex-shrink:0">${pct}%</span>
         </div>
         <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
@@ -1978,10 +2749,14 @@ async function applyScanStatus(r) {
       <div style="background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.3);border-radius:8px;padding:.75rem 1rem;font-size:13px;color:var(--green)">
         Prêt — Aucun scan en cours
       </div>`;
+    const hadScan = scanRunning || scanWasRunning;
+    scanRunning = false;
+    scanWasRunning = false;
+    updateLibraryNotice();
     // Un scan vient de se terminer : la bibliothèque en mémoire est obsolète.
-    if (scanWasRunning) {
-      scanWasRunning = false;
-      libraryLoaded = false;
+    if (hadScan) {
+      resetLibraryState();
+      if (currentPage === 'library') ensureLibraryTab(currentLibTab);
       await loadDashboard();
     }
     scheduleScanPoll(5000);
@@ -1989,12 +2764,17 @@ async function applyScanStatus(r) {
 }
 
 async function checkScanStatus() {
-  const r = await api('GET', '/scan/status');
-  if (!r) {
+  const r = await apiDetailed('GET', '/scan/status');
+  if (!r.ok) {
+    if (r.expired) return;
+    const card = document.getElementById('scan-status-card');
+    if (card) card.innerHTML = scanErrorHtml(
+      r.detail || 'Impossible de récupérer le statut du scan.', 'checkScanStatus()'
+    );
     scheduleScanPoll(5000);
     return;
   }
-  await applyScanStatus(r);
+  await applyScanStatus(r.data || {});
 }
 
 function startScanPolling() {
@@ -2004,68 +2784,80 @@ function startScanPolling() {
 // ════════════════════════════════════════════════════
 //  STATS
 // ════════════════════════════════════════════════════
+function statsErrorHtml(msg) {
+  return `<div class="err-retry" role="alert">
+    <span>${esc(msg || 'Impossible de charger les statistiques.')}</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="loadStats()">Réessayer</button>
+  </div>`;
+}
+
 async function loadStats() {
-  const ov = await api('GET', '/stats/overview');
+  const ovR = await apiDetailed('GET', '/stats/overview');
+  const ov = ovR.ok ? ovR.data : null;
   if (ov) {
     const minutes = ov.total_minutes ?? Math.round((ov.listen_seconds || 0) / 60);
-    document.getElementById('st-plays').textContent = (ov.total_plays ?? 0).toLocaleString('fr');
-    document.getElementById('st-unique').textContent = (ov.unique_songs ?? 0).toLocaleString('fr');
-    document.getElementById('st-time').textContent = minutes.toLocaleString('fr');
-    document.getElementById('st-month').textContent = (ov.this_month ?? 0).toLocaleString('fr');
+    document.getElementById('st-plays').textContent = (Number(ov.total_plays) || 0).toLocaleString('fr');
+    document.getElementById('st-unique').textContent = (Number(ov.unique_songs) || 0).toLocaleString('fr');
+    document.getElementById('st-time').textContent = (Number(minutes) || 0).toLocaleString('fr');
+    document.getElementById('st-month').textContent = (Number(ov.this_month) || 0).toLocaleString('fr');
+  } else if (!ovR.expired) {
+    for (const id of ['st-plays', 'st-unique', 'st-time', 'st-month']) {
+      document.getElementById(id).textContent = '—';
+    }
   }
-  const tracksRes = await api('GET', '/stats/top-tracks?limit=10&period=month');
-  const tracks = Array.isArray(tracksRes) ? tracksRes : (tracksRes?.items || []);
+
+  const tracksR = await apiDetailed('GET', '/stats/top-tracks?limit=10&period=month');
+  const tracksData = tracksR.ok ? tracksR.data : null;
+  const tracks = Array.isArray(tracksData) ? tracksData : (tracksData?.items || []);
   const tl = document.getElementById('top-tracks-list');
-  if (tracks.length) {
+  if (!tracksR.ok && !tracksR.expired) {
+    tl.innerHTML = statsErrorHtml(tracksR.detail);
+  } else if (tracks.length) {
     tl.innerHTML = tracks.map((t, i) => {
-      const title = t.title ?? t.song?.title ?? '';
-      const artist = t.artist ?? t.song?.artist ?? '';
-      const plays = t.user_plays ?? t.plays ?? 0;
+      const title = String(t.title ?? t.song?.title ?? '');
+      const artist = String(t.artist ?? t.song?.artist ?? '');
+      const plays = Number(t.user_plays ?? t.plays ?? 0) || 0;
       return `
       <div style="display:flex;align-items:center;gap:10px;padding:.5rem 0;border-bottom:1px solid var(--border)">
-        <div style="width:20px;text-align:center;font-size:13px;font-weight:700;color:${i<3?'var(--accent2)':'var(--text3)'}">${i+1}</div>
+        <div style="width:20px;text-align:center;font-size:13px;font-weight:700;color:${i < 3 ? 'var(--accent2)' : 'var(--text3)'}">${esc(String(i + 1))}</div>
         <div style="flex:1;overflow:hidden">
-          <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title)}</div>
+          <div class="cell-ellipsis" style="font-size:13px;font-weight:500" title="${esc(title)}">${esc(title)}</div>
           <div style="font-size:12px;color:var(--text2)">${esc(artist)}</div>
         </div>
-        <div style="font-size:12px;color:var(--text3);flex-shrink:0">${plays}×</div>
+        <div style="font-size:12px;color:var(--text3);flex-shrink:0">${esc(plays.toLocaleString('fr'))}×</div>
       </div>`;
     }).join('');
-  } else {
+  } else if (tracksR.ok) {
     tl.innerHTML = '<div class="empty-state"><p>Pas encore de données d\'écoute</p></div>';
   }
-  const artistsRes = await api('GET', '/stats/top-artists?limit=10&period=month');
-  const artists = Array.isArray(artistsRes) ? artistsRes : (artistsRes?.items || []);
+
+  const artistsR = await apiDetailed('GET', '/stats/top-artists?limit=10&period=month');
+  const artistsData = artistsR.ok ? artistsR.data : null;
+  const artists = Array.isArray(artistsData) ? artistsData : (artistsData?.items || []);
   const al = document.getElementById('top-artists-list');
-  if (artists.length) {
-    const max = artists[0]?.plays || 1;
+  if (!artistsR.ok && !artistsR.expired) {
+    al.innerHTML = statsErrorHtml(artistsR.detail);
+  } else if (artists.length) {
+    const max = Number(artists[0]?.plays) || 1;
     al.innerHTML = artists.map((a, i) => {
-      const name = a.name ?? a.artist ?? '';
-      const plays = a.plays ?? 0;
+      const name = String(a.name ?? a.artist ?? '');
+      const plays = Number(a.plays ?? 0) || 0;
+      const pct = max > 0 ? Math.min(100, Math.max(0, Math.round(plays / max * 100))) : 0;
       return `
       <div style="padding:.5rem 0;border-bottom:1px solid var(--border)">
-        <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
-          <span style="font-weight:${i<3?'600':'400'}">${esc(name)}</span>
-          <span style="color:var(--text3)">${plays} écoute${plays>1?'s':''}</span>
+        <div style="display:flex;justify-content:space-between;gap:.5rem;font-size:13px;margin-bottom:4px">
+          <span style="font-weight:${i < 3 ? '600' : '400'};min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(name)}">${esc(name)}</span>
+          <span style="color:var(--text3);flex-shrink:0">${esc(plays.toLocaleString('fr'))} écoute${plays > 1 ? 's' : ''}</span>
         </div>
         <div class="progress-bar" style="height:4px">
-          <div class="progress-fill" style="width:${Math.round(plays/max*100)}%"></div>
+          <div class="progress-fill" style="width:${pct}%"></div>
         </div>
       </div>`;
     }).join('');
-  } else {
+  } else if (artistsR.ok) {
     al.innerHTML = '<div class="empty-state"><p>Pas encore de données</p></div>';
   }
 }
-
-// ════════════════════════════════════════════════════
-//  MODALS
-// ════════════════════════════════════════════════════
-function openModal(id) { document.getElementById(id).style.display = 'flex'; }
-function closeModal(id) { document.getElementById(id).style.display = 'none'; }
-function closeModalOutside(e, id) { if (e.target.id === id) closeModal(id); }
-
-function showErr(el, msg) { el.textContent = msg; el.style.display = 'block'; }
 
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
@@ -2084,6 +2876,30 @@ function jsq(v) {
   return lit.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
     .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+
+// Écouteurs de formulaires et de recherche (délégués aux éléments présents).
+document.getElementById('invite-form')?.addEventListener('submit', e => {
+  e.preventDefault();
+  sendInvite();
+});
+document.getElementById('password-form')?.addEventListener('submit', e => {
+  e.preventDefault();
+  changePassword();
+});
+document.getElementById('lib-search')?.addEventListener('input', scheduleLibSearch);
+document.querySelector('.lib-tabs')?.addEventListener('keydown', e => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const tabs = Array.from(document.querySelectorAll('[data-lib-tab]'));
+  const idx = tabs.indexOf(document.activeElement);
+  if (idx < 0) return;
+  e.preventDefault();
+  let next = idx;
+  if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+  else if (e.key === 'Home') next = 0;
+  else next = tabs.length - 1;
+  libTab(tabs[next].dataset.libTab, tabs[next]);
+});
 
 // ════════════════════════════════════════════════════
 //  ENTRÉE : la page n'est servie par /admin qu'avec un cookie de console

@@ -6,9 +6,7 @@
 <title>Askaria — Invitation</title>
 <meta name="theme-color" content="#080808">
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=DM+Sans:opsz,wght@9..40,400;9..40,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/fonts.css">
 <style>
   :root {
     --bg:        #080808;
@@ -19,10 +17,11 @@
     --accent2:   #ff5c78;
     --accent-soft: rgba(232,55,90,.14);
     --green:     #4ade80;
+    --amber:     #fbbf24;
     --red:       #f87171;
     --text:      #f0f0f0;
     --text2:     #909090;
-    --text3:     #5a5a5a;
+    --text3:     #9a9a9a;
     --ff:        "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --fh:        "Syne", var(--ff);
     --shadow:    0 24px 70px rgba(0,0,0,.7);
@@ -45,7 +44,10 @@
     -webkit-font-smoothing: antialiased;
   }
   ::selection { background: rgba(232,55,90,.28); }
-  button, input { font-family: var(--ff); outline: none; }
+  button, input { font-family: var(--ff); }
+  button:focus-visible, a:focus-visible, input:focus-visible {
+    outline: 2px solid var(--accent2); outline-offset: 2px;
+  }
 
   .wrap { width: 100%; max-width: 420px; }
   .card {
@@ -151,6 +153,14 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .success-icon { background: rgba(74,222,128,.12); color: var(--green); }
+  .error-icon { background: rgba(251,191,36,.12); color: var(--amber); }
+  .state .btn + .btn { margin-top: .6rem; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      transition-duration: .01ms !important;
+    }
+  }
   .foot {
     text-align: center; font-size: 11px; color: var(--text3);
     margin-top: 1.2rem;
@@ -169,14 +179,25 @@
     </div>
 
     <!-- Vérification du code -->
-    <div id="loading" class="state">
-      <div class="spinner"></div>
+    <div id="loading" class="state" role="status" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
       <p>Vérification de votre invitation…</p>
+    </div>
+
+    <!-- Erreur temporaire (429, 5xx, réseau) -->
+    <div id="load-error" class="state" role="alert" hidden>
+      <div class="state-icon error-icon" aria-hidden="true">
+        <svg width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </div>
+      <h1>Erreur temporaire</h1>
+      <p id="load-error-msg">Serveur injoignable, réessayez.</p>
+      <button type="button" class="btn btn-primary" id="retry-load" onclick="loadInvitation()">Réessayer</button>
+      <a class="btn btn-ghost" href="/">Retour au lecteur</a>
     </div>
 
     <!-- Code invalide / expiré / déjà utilisé -->
     <div id="invalid" class="state" hidden>
-      <div class="state-icon">
+      <div class="state-icon" aria-hidden="true">
         <svg width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
       </div>
       <h1>Invitation invalide</h1>
@@ -201,23 +222,25 @@
       <div class="form-group">
         <label for="username">Nom d'utilisateur</label>
         <input id="username" type="text" placeholder="ex: marie" maxlength="50"
-               autocomplete="username" autocapitalize="none" spellcheck="false" required>
+               autocomplete="username" autocapitalize="none" spellcheck="false" required
+               aria-describedby="error">
       </div>
 
       <div class="form-group">
         <label for="password">Mot de passe</label>
         <input id="password" type="password" placeholder="••••••••"
-               autocomplete="new-password" required>
+               autocomplete="new-password" required
+               aria-describedby="password-hint error">
         <div class="field-hint" id="password-hint">8 caractères minimum.</div>
       </div>
 
       <div class="form-group">
         <label for="confirm">Confirmer le mot de passe</label>
         <input id="confirm" type="password" placeholder="••••••••"
-               autocomplete="new-password" required>
+               autocomplete="new-password" required aria-describedby="error">
       </div>
 
-      <div id="error" class="error" hidden></div>
+      <div id="error" class="error" role="alert" aria-live="assertive" hidden></div>
 
       <button id="submit" class="btn btn-primary" type="submit">Créer mon compte</button>
       <div class="field-hint" style="text-align:center;margin-top:.9rem">
@@ -227,8 +250,8 @@
     </form>
 
     <!-- Succès -->
-    <div id="success" class="state" hidden>
-      <div class="state-icon success-icon">
+    <div id="success" class="state" role="status" aria-live="polite" hidden>
+      <div class="state-icon success-icon" aria-hidden="true">
         <svg width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
       </div>
       <h1>Compte créé</h1>
@@ -245,6 +268,7 @@ const CODE = match ? match[1] : '';
 
 const el = id => document.getElementById(id);
 const loading = el('loading');
+const loadError = el('load-error');
 const invalid = el('invalid');
 const form = el('form');
 const success = el('success');
@@ -253,7 +277,7 @@ const submitBtn = el('submit');
 let minPassword = 8;
 
 function show(which) {
-  for (const node of [loading, invalid, form, success]) {
+  for (const node of [loading, loadError, invalid, form, success]) {
     if (node) node.hidden = node !== which;
   }
 }
@@ -263,34 +287,62 @@ function showError(message) {
   errorBox.hidden = false;
 }
 
+function showLoadError(message) {
+  const msg = el('load-error-msg');
+  if (msg) msg.textContent = message;
+  show(loadError);
+  el('retry-load')?.focus();
+}
+
 function detailOf(data, fallback) {
   if (!data) return fallback;
-  if (typeof data.detail === 'string') return data.detail;
+  if (typeof data.detail === 'string' && data.detail.trim()) return data.detail;
   if (Array.isArray(data.detail) && data.detail.length) {
-    return String(data.detail[0].msg || fallback).replace(/^Value error,\s*/i, '');
+    const first = data.detail[0];
+    if (typeof first === 'string' && first.trim()) return first;
+    return String(first?.msg || fallback).replace(/^Value error,\s*/i, '');
   }
+  if (typeof data.error === 'string' && data.error.trim()) return data.error;
   return fallback;
 }
 
 async function loadInvitation() {
+  errorBox.hidden = true;
   if (!CODE) { show(invalid); return; }
+  show(loading);
+  let r;
   try {
-    const r = await fetch(API + '/auth/invite/' + encodeURIComponent(CODE),
-                          { cache: 'no-store' });
-    if (!r.ok) { show(invalid); return; }
-    const data = await r.json();
-    if (!data || !data.email) { show(invalid); return; }
-    el('invite-email').textContent = data.email;
-    if (data.min_password_length) {
-      minPassword = Number(data.min_password_length) || 8;
-      el('password-hint').textContent = minPassword + ' caractères minimum.';
-      el('password').minLength = minPassword;
-    }
-    show(form);
-    el('username').focus();
+    r = await fetch(API + '/auth/invite/' + encodeURIComponent(CODE),
+                    { cache: 'no-store' });
   } catch (_) {
-    show(invalid);
+    showLoadError('Serveur injoignable, réessayez.');
+    return;
   }
+  let data = null;
+  try { data = await r.json(); } catch (_) { /* réponse non JSON */ }
+
+  if (r.status === 404 || r.status === 400) { show(invalid); return; }
+  if (r.status === 429) {
+    showLoadError(detailOf(data, 'Trop de tentatives, réessayez dans quelques minutes.'));
+    return;
+  }
+  if (r.status >= 500) {
+    showLoadError('Serveur injoignable, réessayez.');
+    return;
+  }
+  if (!r.ok) {
+    showLoadError(detailOf(data, 'Erreur temporaire, réessayez.'));
+    return;
+  }
+  if (!data || !data.email) { show(invalid); return; }
+  el('invite-email').textContent = data.email;
+  if (data.min_password_length) {
+    minPassword = Number(data.min_password_length) || 8;
+    el('password-hint').textContent = minPassword + ' caractères minimum.';
+    el('password').minLength = minPassword;
+  }
+  show(form);
+  el('username').focus();
 }
 
 form.addEventListener('submit', async e => {
@@ -313,6 +365,10 @@ form.addEventListener('submit', async e => {
     showError('Le mot de passe doit faire au moins ' + minPassword + ' caractères.');
     return;
   }
+  if (new TextEncoder().encode(password).length > 72) {
+    showError('Le mot de passe ne doit pas dépasser 72 octets.');
+    return;
+  }
   if (password !== confirm) {
     showError('Les deux mots de passe ne correspondent pas.');
     return;
@@ -330,7 +386,11 @@ form.addEventListener('submit', async e => {
     });
     const data = await r.json().catch(() => null);
     if (!r.ok) {
-      showError(detailOf(data, 'Impossible de créer le compte. Réessayez.'));
+      if (r.status === 429) {
+        showError(detailOf(data, 'Trop de tentatives, réessayez dans quelques minutes.'));
+      } else {
+        showError(detailOf(data, 'Impossible de créer le compte. Réessayez.'));
+      }
       submitBtn.disabled = false;
       submitBtn.textContent = original;
       return;
