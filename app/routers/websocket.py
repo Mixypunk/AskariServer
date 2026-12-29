@@ -11,14 +11,13 @@ from sqlalchemy import select, update
 
 from ..config import settings
 from ..database import PlayHistory, Song
+from ..play_tracking import play_dedupe_window
 from ..rate_limit import advisory_lock
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Une même lecture ne doit être enregistrée qu'une fois (le player envoie des
-# messages de scrobble répétés et le stream enregistre déjà le démarrage).
-PLAY_DEDUPE_SECONDS = 60
+ACCESS_COOKIE = "askaria_access"
 
 
 # ── Gestionnaire de connexions WebSocket ──────────────────────────────────────
@@ -66,11 +65,64 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
-# ── Endpoint WebSocket principal ──────────────────────────────────────────────
+# ── Authentification WebSocket ────────────────────────────────────────────────
+async def _ws_user_from_token(raw_token: str):
+    """Valide un jeton `access` et retourne (user_id, is_admin) ou None."""
+    if not raw_token:
+        return None
+    try:
+        import jwt
+        payload = jwt.decode(raw_token, settings.SECRET_KEY, algorithms=["HS256"])
+        user_id = int(payload["sub"])
+    except Exception:
+        return None
+
+    # Un token `stream` (15 min, destiné aux URLs audio) ne doit pas ouvrir
+    # une session WebSocket persistante.
+    if payload.get("type", "access") != "access":
+        return None
+
+    # Vérifier que le compte est actif et que le token n'a pas été révoqué
+    # (déconnexion ou réinitialisation de mot de passe → token_version++).
+    try:
+        from ..database import AsyncSessionLocal, User as UserModel
+        async with AsyncSessionLocal() as db:
+            db_user = await db.get(UserModel, user_id)
+            if not db_user or not getattr(db_user, "is_active", True):
+                return None
+            if int(payload.get("ver", 0)) != int(db_user.token_version or 0):
+                return None
+            is_admin = (db_user.role == "admin")
+    except Exception as e:
+        logger.warning(f"WS: impossible de vérifier le compte user {user_id}: {e}")
+        return None
+    return user_id, is_admin
+
+
+# ── Endpoint WebSocket principal (cookie same-origin ou Bearer) ───────────────
+@router.websocket("/ws")
+async def websocket_cookie_endpoint(ws: WebSocket):
+    """WebSocket du lecteur web : authentifié par le cookie HttpOnly.
+
+    Aucun jeton dans l'URL (RT-01) : le navigateur envoie automatiquement le
+    cookie `askaria_access` lors de la poignée de main same-origin.
+    """
+    raw = (ws.cookies.get(ACCESS_COOKIE) or "").strip()
+    if not raw:
+        authz = ws.headers.get("authorization", "")
+        if authz.lower().startswith("bearer "):
+            raw = authz[7:].strip()
+    auth = await _ws_user_from_token(raw)
+    if auth is None:
+        await ws.close(code=4001, reason="Token invalide")
+        return
+    await _run_websocket(ws, *auth)
+
+
 @router.websocket("/ws/{token}")
 async def websocket_endpoint(ws: WebSocket, token: str):
     """
-    WebSocket authentifié par token JWT dans l'URL
+    WebSocket authentifié par token JWT dans l'URL (clients natifs).
     Messages entrants :
       {"type": "scrobble", "song_hash": "...", "position": 120, "duration": 240}
       {"type": "ping"}
@@ -80,39 +132,14 @@ async def websocket_endpoint(ws: WebSocket, token: str):
       {"type": "scan_progress", "done": 50, "total": 200, "current": "song.mp3"}
       {"type": "lyrics_update", "song_hash": "...", "line": 3}
     """
-    # Valider le token JWT
-    try:
-        import jwt
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
-        user_id = int(payload["sub"])
-    except Exception:
+    auth = await _ws_user_from_token(token)
+    if auth is None:
         await ws.close(code=4001, reason="Token invalide")
         return
+    await _run_websocket(ws, *auth)
 
-    # Un token `stream` (15 min, destiné aux URLs audio partageables) ne doit
-    # pas ouvrir une session WebSocket persistante.
-    if payload.get("type", "access") != "access":
-        await ws.close(code=4001, reason="Type de token invalide pour WebSocket")
-        return
 
-    # Vérifier que le compte est actif et que le token n'a pas été révoqué
-    # (déconnexion ou réinitialisation de mot de passe → token_version++).
-    try:
-        from ..database import AsyncSessionLocal, User as UserModel
-        async with AsyncSessionLocal() as db:
-            db_user = await db.get(UserModel, user_id)
-            if not db_user or not getattr(db_user, "is_active", True):
-                await ws.close(code=4001, reason="Compte inactif ou supprimé")
-                return
-            if int(payload.get("ver", 0)) != int(db_user.token_version or 0):
-                await ws.close(code=4001, reason="Session expirée")
-                return
-            is_admin = (db_user.role == "admin")
-    except Exception as e:
-        logger.warning(f"WS: impossible de vérifier le compte user {user_id}: {e}")
-        await ws.close(code=4001, reason="Erreur de validation du compte")
-        return
-
+async def _run_websocket(ws: WebSocket, user_id: int, is_admin: bool):
     await manager.connect(ws, user_id)
 
     try:
@@ -190,10 +217,10 @@ async def _scrobble(user_id: int, data: dict):
             # titre ne peuvent pas être enregistrés deux fois.
             await advisory_lock(db, f"play:{user_id}:{song.id}")
 
-            # Fenêtre au moins égale à la durée du titre : le démarrage de la
-            # lecture a déjà été enregistré par /stream ou /file/{hash}/legacy.
-            window = max(PLAY_DEDUPE_SECONDS,
-                         min(int(song.duration or 0) + 30, 3600))
+            # Même fenêtre que /stream : absorbe le double comptage entre le
+            # démarrage (?play=1) et ce scrobble à 50 %, tout en autorisant une
+            # vraie réécoute à la fin du titre (API-03).
+            window = play_dedupe_window(song.duration)
             cutoff = datetime.utcnow() - timedelta(seconds=window)
             already = (await db.execute(
                 select(PlayHistory.id).where(

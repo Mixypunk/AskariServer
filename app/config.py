@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     FFMPEG_PATH: str = "ffmpeg"
     TRANSCODING_ENABLED: bool = True
     DEFAULT_QUALITY: str = "high"
+    # Fenêtre de déduplication des écoutes pour les titres sans durée connue
+    # (les titres avec durée utilisent la durée du titre, plafonnée à 4 min).
+    PLAY_DEDUPE_SECONDS: int = 60
 
     # Paroles via lrclib.net (gratuit, sans API key)
     LRCLIB_BASE: str = "https://lrclib.net/api"

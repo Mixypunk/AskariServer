@@ -34,7 +34,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..database import InvitationCode, User, get_db
 from ..mailer import send_invitation_email
+from ..password_policy import validate_password
 from ..rate_limit import enforce_rate_limit
+from ..user_limits import active_user_count, user_slot_guard
+from ..validation import is_valid_email, normalize_email
 from .auth import (_get_client_ip, create_token, require_admin_console,
                    set_access_cookie, set_refresh_cookie)
 
@@ -54,14 +57,11 @@ _RATE_WINDOW = 600         # 10 minutes
 # ── Utilitaires ───────────────────────────────────────────────────────────────
 
 def _normalize_email(value: str) -> str:
-    return (value or "").strip().lower()
+    return normalize_email(value)
 
 
 def _valid_email(value: str) -> bool:
-    if not value or len(value) > 200 or value.count("@") != 1:
-        return False
-    local, domain = value.split("@", 1)
-    return bool(local) and "." in domain and not domain.startswith(".")
+    return is_valid_email(value)
 
 
 def _hash_code(code: str) -> str:
@@ -149,12 +149,9 @@ class InviteAccept(BaseModel):
     @field_validator("password")
     @classmethod
     def password_valid(cls, v: str) -> str:
-        minimum = settings.INVITE_MIN_PASSWORD_LENGTH
-        if len(v) < minimum:
-            raise ValueError(f"Mot de passe trop court (min {minimum} caractères).")
-        if len(v) > 200:
-            raise ValueError("Mot de passe trop long.")
-        return v
+        return validate_password(
+            v, min_length=settings.INVITE_MIN_PASSWORD_LENGTH
+        )
 
 
 # ── Administration ────────────────────────────────────────────────────────────
@@ -191,9 +188,10 @@ async def create_invitation(
     admin: User = Depends(require_admin_console),
 ):
     """Génère un code pour cette adresse, l'envoie par email et le renvoie."""
-    count = (await db.execute(select(func.count(User.id)))).scalar() or 0
-    if count >= settings.MAX_USERS:
-        raise HTTPException(400, f"Limite {settings.MAX_USERS} utilisateurs atteinte")
+    if await active_user_count(db) >= settings.MAX_USERS:
+        raise HTTPException(
+            400, f"Limite {settings.MAX_USERS} utilisateurs actifs atteinte"
+        )
 
     existing = (await db.execute(
         select(User.id).where(func.lower(User.email) == body.email)
@@ -305,10 +303,6 @@ async def accept_invitation(
     )).scalar_one_or_none():
         raise HTTPException(400, "Un compte existe déjà avec cette adresse email.")
 
-    count = (await db.execute(select(func.count(User.id)))).scalar() or 0
-    if count >= settings.MAX_USERS:
-        raise HTTPException(400, f"Limite {settings.MAX_USERS} utilisateurs atteinte")
-
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     user = User(
         username=body.username,
@@ -319,17 +313,23 @@ async def accept_invitation(
         can_download=False,
     )
 
-    # Usage unique : le code (et tout autre code pour cette adresse) disparaît.
-    await db.execute(
-        delete(InvitationCode).where(InvitationCode.email == invite.email)
-    )
-    db.add(user)
-    try:
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        raise HTTPException(400, "Ce nom d'utilisateur ou cette adresse email "
-                                 "est déjà utilisé.") from None
+    # Plafond MAX_USERS atomique et limité aux comptes actifs (ADM-11).
+    async with user_slot_guard(db):
+        if await active_user_count(db) >= settings.MAX_USERS:
+            raise HTTPException(
+                400, f"Limite {settings.MAX_USERS} utilisateurs actifs atteinte"
+            )
+        # Usage unique : le code (et tout autre code pour cette adresse) disparaît.
+        await db.execute(
+            delete(InvitationCode).where(InvitationCode.email == invite.email)
+        )
+        db.add(user)
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            raise HTTPException(400, "Ce nom d'utilisateur ou cette adresse email "
+                                     "est déjà utilisé.") from None
     await db.refresh(user)
 
     access_token = create_token(user.id, "access", user.token_version)

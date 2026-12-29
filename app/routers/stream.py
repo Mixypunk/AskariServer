@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 
 from ..background import spawn
 from ..database import get_db, Song, PlayHistory, User, AsyncSessionLocal
+from ..play_tracking import play_dedupe_window
 from ..rate_limit import advisory_lock
 from sqlalchemy.orm import selectinload
 from ..routers.auth import get_stream_user
@@ -35,19 +36,16 @@ QUALITY_PRESETS = {
     "lossless": None,
 }
 
-# Une même lecture ne doit être comptée qu'une fois : le player envoie
-# plusieurs requêtes `Range` (démarrage, reprise après seek, préchargement)
-# pour un seul titre. Fenêtre de déduplication par (utilisateur, titre).
-PLAY_DEDUPE_SECONDS = 60
-
-
 def _is_play_start(request: Request) -> bool:
-    """Vrai uniquement pour la requête qui démarre réellement la lecture.
+    """Vrai uniquement pour une lecture explicitement démarrée (PLAY-01).
 
-    Une requête `Range` qui commence au milieu du fichier correspond à un
-    déplacement (seek) ou au préchargement : elle ne doit pas incrémenter le
-    nombre d'écoutes.
+    Le client ajoute `?play=1` au chargement initial d'une piste réellement
+    lancée par l'utilisateur ; la restauration de file, le préchargement et
+    les requêtes `Range` de seek ne l'envoient pas (ou commencent au milieu du
+    fichier). Le comptage WebSocket (`scrobble` à 50 %) reste une seconde voie.
     """
+    if request.query_params.get("play") != "1":
+        return False
     range_header = request.headers.get("range")
     if not range_header:
         return True
@@ -96,7 +94,7 @@ async def stream_song(
         raise HTTPException(status_code=404, detail="Fichier audio introuvable")
 
     if _is_play_start(request):
-        spawn(_record_play(song.id, user.id), name="record-play")
+        spawn(_record_play(song.id, user.id, song.duration), name="record-play")
     preset = QUALITY_PRESETS.get(quality, None)
     if preset is None or not settings.TRANSCODING_ENABLED:
         return await _stream_file(request, song.filepath)
@@ -121,7 +119,7 @@ async def stream_by_hash(
         raise HTTPException(status_code=404, detail="Fichier audio introuvable")
 
     if _is_play_start(request):
-        spawn(_record_play(song.id, user.id), name="record-play")
+        spawn(_record_play(song.id, user.id, song.duration), name="record-play")
 
     br = int(bitrate) if bitrate.isdigit() else 0
     if br == 0 or not settings.TRANSCODING_ENABLED:
@@ -291,22 +289,29 @@ async def _stream_transcoded(request: Request, song: Song, preset: dict) -> Stre
     }
     if total > 0:
         headers["Accept-Ranges"] = "bytes"
+    media_type = _TRANSCODE_MIME.get(preset["ext"], "audio/mpeg")
     if partial:
         headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        # Content-Length estimé (MP3 CBR) : indispensable à la progression et
+        # au seek sur les navigateurs qui n'estiment pas la durée d'un flux
+        # chunked (PLAY-05).
+        headers["Content-Length"] = str(end - start + 1)
         return StreamingResponse(
             stream_ffmpeg(),
             status_code=206,
-            media_type=f"audio/{preset['ext']}",
+            media_type=media_type,
             headers=headers,
         )
+    if total > 0:
+        headers["Content-Length"] = str(total)
     return StreamingResponse(
         stream_ffmpeg(),
-        media_type=f"audio/{preset['ext']}",
+        media_type=media_type,
         headers=headers,
     )
 
 
-async def _record_play(song_id: int, user_id: int) -> bool:
+async def _record_play(song_id: int, user_id: int, duration=None) -> bool:
     """Enregistre la lecture (au plus une fois par fenêtre) et scrobble.
 
     Retourne True si une nouvelle écoute a réellement été enregistrée.
@@ -316,7 +321,8 @@ async def _record_play(song_id: int, user_id: int) -> bool:
             # Sérialise les vérifications concurrentes (2 workers, plusieurs
             # requêtes de démarrage) : impossible de compter deux fois.
             await advisory_lock(db, f"play:{user_id}:{song_id}")
-            cutoff = datetime.utcnow() - timedelta(seconds=PLAY_DEDUPE_SECONDS)
+            window = play_dedupe_window(duration)
+            cutoff = datetime.utcnow() - timedelta(seconds=window)
             already = (await db.execute(
                 select(PlayHistory.id).where(
                     PlayHistory.song_id == song_id,
@@ -373,6 +379,14 @@ def _mime_for(filepath: str) -> str:
         ".ogg":  "audio/ogg",
         ".opus": "audio/opus",
     }.get(ext, "audio/mpeg")
+
+
+# Type MIME normalisé des sorties transcodées (API-01 : `audio/mp3` invalide).
+_TRANSCODE_MIME = {
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "opus": "audio/opus",
+}
 
 
 def _content_disposition(filename: str) -> str:
@@ -454,7 +468,10 @@ async def download_track(
     return FileResponse(
         path=song.filepath,
         media_type=_mime_for(song.filepath),
-        headers={"Content-Disposition": _content_disposition(safe_name)},
+        headers={
+            "Content-Disposition": _content_disposition(safe_name),
+            "Cache-Control": "private, no-store",
+        },
     )
 
 @router.get("/waveform/{song_hash}")

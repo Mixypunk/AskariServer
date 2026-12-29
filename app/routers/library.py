@@ -45,6 +45,14 @@ def _invalidate_artist_cache():
     _artist_hash_cache.clear()
 
 
+async def _favourite_ids(db: AsyncSession, user_id: int) -> set:
+    """Identifiants des titres favoris de l'utilisateur (API-02)."""
+    rows = await db.execute(
+        select(Favourite.song_id).where(Favourite.user_id == user_id)
+    )
+    return {row[0] for row in rows.all()}
+
+
 # ── SONGS ──────────────────────────────────────────────────────────────────────
 songs_router = APIRouter()
 
@@ -248,16 +256,22 @@ async def get_albums(
     is_desc = str(reverse).lower() in ("1", "true")
     
     if sortby == "created_date":
-        order_col = Album.id.desc() if is_desc else Album.id.asc()
+        order_cols = (Album.id.desc(),) if is_desc else (Album.id.asc(),)
     elif sortby == "year":
-        order_col = Album.year.desc() if is_desc else Album.year.asc()
+        order_cols = (
+            (Album.year.desc(), Album.id.desc())
+            if is_desc else (Album.year.asc(), Album.id.asc())
+        )
     else:
-        order_col = Album.title.desc() if is_desc else Album.title.asc()
+        order_cols = (
+            (Album.title.desc(), Album.id.desc())
+            if is_desc else (Album.title.asc(), Album.id.asc())
+        )
 
     result = await db.execute(
         select(Album)
         .options(selectinload(Album.artist))
-        .order_by(order_col)
+        .order_by(*order_cols)
         .offset(start).limit(limit)
     )
     albums = result.scalars().all()
@@ -285,7 +299,8 @@ async def get_album_tracks(
         .order_by(Song.track_number)
     )
     songs = result.scalars().all()
-    return {"tracks": [song_to_dict(s) for s in songs]}
+    fav_ids = await _favourite_ids(db, user.id)
+    return {"tracks": [song_to_dict(s, fav_ids) for s in songs]}
 
 
 # ── ARTISTS ────────────────────────────────────────────────────────────────────
@@ -322,15 +337,18 @@ async def get_artists(
     is_desc = str(reverse).lower() in ("1", "true")
     
     if sortby == "created_date":
-        order_col = Artist.id.desc() if is_desc else Artist.id.asc()
+        order_cols = (Artist.id.desc(),) if is_desc else (Artist.id.asc(),)
     else:
-        order_col = Artist.name.desc() if is_desc else Artist.name.asc()
+        order_cols = (
+            (Artist.name.desc(), Artist.id.desc())
+            if is_desc else (Artist.name.asc(), Artist.id.asc())
+        )
 
     result = await db.execute(
         select(Artist)
         .options(selectinload(Artist.albums), selectinload(Artist.songs))
         .offset(start).limit(limit)
-        .order_by(order_col)
+        .order_by(*order_cols)
     )
     artists = result.scalars().all()
     items = [artist_to_dict(a) for a in artists]
@@ -357,7 +375,7 @@ async def _find_artist_by_hash(db, artist_hash: str):
 async def get_artist_tracks(
     artist_hash: str,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     artist = await _find_artist_by_hash(db, artist_hash)
     if not artist:
@@ -370,7 +388,8 @@ async def get_artist_tracks(
         .order_by(Song.track_number)
     )
     songs = result.scalars().all()
-    return {"tracks": [song_to_dict(s) for s in songs]}
+    fav_ids = await _favourite_ids(db, user.id)
+    return {"tracks": [song_to_dict(s, fav_ids) for s in songs]}
 
 
 @artists_router.get("/artist/{artist_hash}/albums")
@@ -401,11 +420,30 @@ async def search_songs(
     limit: int = 50,
     itemtype: str = "tracks",
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     limit = max(1, min(limit, 100))
     q_safe = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     query = f"%{q_safe}%"
+    itemtype = (itemtype or "tracks").strip().lower()
+    # Recherche ciblée par type (onglets Titres / Albums / Artistes) : le client
+    # envoie itemtype et attend la clé correspondante.
+    if itemtype == "albums":
+        albums_r = await db.execute(
+            select(Album)
+            .options(selectinload(Album.artist))
+            .where(Album.title.ilike(query))
+            .limit(limit)
+        )
+        return {"albums": [album_to_dict(a) for a in albums_r.scalars().all()]}
+    if itemtype == "artists":
+        artists_r = await db.execute(
+            select(Artist)
+            .options(selectinload(Artist.albums), selectinload(Artist.songs))
+            .where(Artist.name.ilike(query))
+            .limit(limit)
+        )
+        return {"artists": [artist_to_dict(a) for a in artists_r.scalars().all()]}
     result = await db.execute(
         select(Song)
         .options(selectinload(Song.artist), selectinload(Song.album),
@@ -420,7 +458,8 @@ async def search_songs(
         .limit(limit)
     )
     songs = result.scalars().all()
-    return {"tracks": [song_to_dict(s) for s in songs]}
+    fav_ids = await _favourite_ids(db, user.id)
+    return {"tracks": [song_to_dict(s, fav_ids) for s in songs]}
 
 
 @search_router.get("/search/top")
@@ -428,7 +467,7 @@ async def search_top(
     q: str,
     limit: int = 5,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     limit = max(1, min(limit, 50))
     q_safe = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -449,8 +488,9 @@ async def search_top(
         .options(selectinload(Artist.albums), selectinload(Artist.songs))
         .where(Artist.name.ilike(query)).limit(limit)
     )
+    fav_ids = await _favourite_ids(db, user.id)
     return {
-        "tracks":  [song_to_dict(s) for s in songs_r.scalars().all()],
+        "tracks":  [song_to_dict(s, fav_ids) for s in songs_r.scalars().all()],
         "albums":  [album_to_dict(a) for a in albums_r.scalars().all()],
         "artists": [artist_to_dict(a) for a in artists_r.scalars().all()],
     }
@@ -481,7 +521,7 @@ class TrackReorder(BaseModel):
     new_index: int
 
 
-def playlist_to_dict(p: Playlist, track_count: int = None) -> dict:
+def playlist_to_dict(p: Playlist, track_count: int = None, user_id=None) -> dict:
     try:
         count = track_count if track_count is not None else (len(p.entries) if p.entries is not None else 0)
     except Exception:
@@ -494,6 +534,9 @@ def playlist_to_dict(p: Playlist, track_count: int = None) -> dict:
         "trackcount":  count,
         "extra":       {"description": p.description or ""},
         "is_public":   p.is_public if hasattr(p, 'is_public') else False,
+        # Permet au client de n'afficher les actions d'édition que sur ses
+        # propres playlists (LIB-02 / LIB-03) sans exposer owner_id.
+        "is_owner":    bool(user_id is not None and getattr(p, "owner_id", None) == user_id),
         "image":       None,
     }
 
@@ -507,10 +550,11 @@ async def get_playlists(
         select(Playlist)
         .options(selectinload(Playlist.entries))
         .where(Playlist.owner_id == user.id)
-        .order_by(Playlist.updated_at.desc())
+        .order_by(Playlist.updated_at.desc(), Playlist.id.desc())
     )
     playlists = result.scalars().all()
-    return {"data": [playlist_to_dict(p, track_count=len(p.entries) if p.entries else 0) for p in playlists]}
+    return {"data": [playlist_to_dict(p, track_count=len(p.entries) if p.entries else 0,
+                                      user_id=user.id) for p in playlists]}
 
 
 @playlists_router.get("/playlists/public")
@@ -523,11 +567,12 @@ async def get_public_playlists(
         .options(selectinload(Playlist.entries))
         .where(Playlist.is_public == True)
         .where(Playlist.owner_id != user.id)
-        .order_by(Playlist.updated_at.desc())
+        .order_by(Playlist.updated_at.desc(), Playlist.id.desc())
         .limit(50)
     )
     playlists = result.scalars().all()
-    return {"data": [playlist_to_dict(p, track_count=len(p.entries) if p.entries else 0) for p in playlists]}
+    return {"data": [playlist_to_dict(p, track_count=len(p.entries) if p.entries else 0,
+                                      user_id=user.id) for p in playlists]}
 
 
 @playlists_router.get("/playlists/{playlist_id}")
@@ -551,8 +596,13 @@ async def get_playlist_tracks(
         raise HTTPException(404, "Playlist introuvable")
     if playlist.owner_id != user.id and not playlist.is_public:
         raise HTTPException(403, "Acces refuse")
-    tracks = [song_to_dict(e.song) for e in sorted(playlist.entries, key=lambda e: e.position) if e.song]
-    return {"info": playlist_to_dict(playlist), "tracks": tracks}
+    fav_ids = await _favourite_ids(db, user.id)
+    ordered = sorted(playlist.entries, key=lambda e: e.position)
+    tracks = [song_to_dict(e.song, fav_ids) for e in ordered if e.song]
+    return {
+        "info": playlist_to_dict(playlist, track_count=len(tracks), user_id=user.id),
+        "tracks": tracks,
+    }
 
 
 @playlists_router.post("/playlists/new")
@@ -566,7 +616,7 @@ async def create_playlist(
     await db.commit()
     await db.refresh(playlist)
     _cache_invalidate("songs", "stats")
-    return {"playlist": playlist_to_dict(playlist, track_count=0)}
+    return {"playlist": playlist_to_dict(playlist, track_count=0, user_id=user.id)}
 
 
 @playlists_router.post("/playlists/{playlist_id}/update")
@@ -719,9 +769,11 @@ async def genre_tracks(
     start: int = 0,
     limit: int = 50,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     """Retourne les titres d'un genre donné."""
+    start = max(0, start)
+    limit = max(1, min(limit, 1000))
     result = await db.execute(
         select(Song)
         .options(
@@ -730,12 +782,13 @@ async def genre_tracks(
             selectinload(Song.song_artists).selectinload(SongArtist.artist),
         )
         .where(Song.genre == genre)
-        .order_by(Song.title)
+        .order_by(Song.title, Song.id)
         .offset(start)
         .limit(limit)
     )
     songs = result.scalars().all()
-    return {"tracks": [song_to_dict(s) for s in songs], "genre": genre}
+    fav_ids = await _favourite_ids(db, user.id)
+    return {"tracks": [song_to_dict(s, fav_ids) for s in songs], "genre": genre}
 
 
 @songs_router.get("/decades")
@@ -764,9 +817,11 @@ async def decade_tracks(
     start: int = 0,
     limit: int = 50,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
 ):
     """Retourne les titres d'une décennie."""
+    start = max(0, start)
+    limit = max(1, min(limit, 1000))
     result = await db.execute(
         select(Song)
         .options(
@@ -776,9 +831,10 @@ async def decade_tracks(
         )
         .where(Song.year >= decade)
         .where(Song.year < decade + 10)
-        .order_by(Song.year, Song.title)
+        .order_by(Song.year, Song.title, Song.id)
         .offset(start)
         .limit(limit)
     )
     songs = result.scalars().all()
-    return {"tracks": [song_to_dict(s) for s in songs], "decade": decade}
+    fav_ids = await _favourite_ids(db, user.id)
+    return {"tracks": [song_to_dict(s, fav_ids) for s in songs], "decade": decade}

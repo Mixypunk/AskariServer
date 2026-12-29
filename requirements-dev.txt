@@ -1,0 +1,4 @@
+# Dépendances de développement / tests (SQLite local, pas PostgreSQL).
+-r requirements.txt
+pytest>=8.0
+aiosqlite>=0.19

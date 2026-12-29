@@ -10,15 +10,16 @@ from datetime import datetime
 from .config import settings
 
 # ── Engine PostgreSQL async ───────────────────────────────────────────────────
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=False,
-    # Pool de connexions optimisé pour FastAPI/uvicorn
-    pool_size=10,
-    max_overflow=20,
-    pool_pre_ping=True,       # vérifie que la connexion est vivante avant usage
-    pool_recycle=3600,        # recycle les connexions après 1h
-)
+_engine_kwargs = {
+    "echo": False,
+    "pool_pre_ping": True,
+    "pool_recycle": 3600,
+}
+if not settings.DATABASE_URL.startswith("sqlite"):
+    # Pool de connexions optimisé pour FastAPI/uvicorn (non supporté par SQLite,
+    # utilisé uniquement pour les tests locaux).
+    _engine_kwargs.update(pool_size=10, max_overflow=20)
+engine = create_async_engine(settings.DATABASE_URL, **_engine_kwargs)
 AsyncSessionLocal = async_sessionmaker(
     engine, expire_on_commit=False, class_=AsyncSession)
 

@@ -20,8 +20,13 @@ from ..database import (get_db, Song, Album, SongArtist, LyricsCache, PlayHistor
                          User, Favourite, Artist, AsyncSessionLocal, Playlist, PlaylistEntry)
 from ..background import spawn
 from ..routers.auth import (get_current_user, require_admin_console,
-                            create_token, set_access_cookie, set_refresh_cookie)
+                            create_token, set_access_cookie, set_refresh_cookie,
+                            _get_client_ip)
 from ..config import settings
+from ..password_policy import validate_password
+from ..rate_limit import enforce_rate_limit, reset_rate_limit
+from ..user_limits import active_user_count, user_slot_guard
+from ..validation import is_valid_email, normalize_email
 from ..scanner import make_hash, make_artist_hash
 
 logger = logging.getLogger(__name__)
@@ -221,12 +226,17 @@ async def get_lyrics(
     cache_r = await db.execute(
         select(LyricsCache).where(LyricsCache.song_id == song.id))
     cache = cache_r.scalar_one_or_none()
-    if cache and cache.content and cache.source != "not_found":
+    if cache:
         age = (datetime.utcnow() - cache.cached_at).days
         if age < settings.LYRICS_CACHE_DAYS:
-            parsed = parse_lrc(cache.content)
-            parsed["source"] = cache.source
-            return parsed
+            # Un « not_found » récent est honoré comme un résultat en cache :
+            # inutile de réinterroger lrclib.net à chaque lecture (LIB-06).
+            if cache.source == "not_found":
+                return {"lyrics": None, "synced": False, "source": None}
+            if cache.content:
+                parsed = parse_lrc(cache.content)
+                parsed["source"] = cache.source
+                return parsed
 
     # 3. lrclib.net
     artist_name = song.artist.name if song.artist else ""
@@ -645,11 +655,7 @@ class UserCreate(BaseModel):
     @field_validator("password")
     @classmethod
     def password_valid(cls, v: str) -> str:
-        if len(v) < 6:
-            raise ValueError("Mot de passe trop court (min 6 caractères)")
-        if len(v) > 200:
-            raise ValueError("Mot de passe trop long")
-        return v
+        return validate_password(v)
 
 @users_router.get("/users/list")
 async def list_users(db: AsyncSession = Depends(get_db),
@@ -667,15 +673,17 @@ async def list_users(db: AsyncSession = Depends(get_db),
 @users_router.post("/users/create")
 async def create_user(body: UserCreate, db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin_console)):
-    count_r = await db.execute(select(func.count(User.id)))
-    if (count_r.scalar() or 0) >= settings.MAX_USERS:
-        raise HTTPException(400, f"Limite {settings.MAX_USERS} utilisateurs atteinte")
-    if (await db.execute(select(User).where(User.username == body.username))).scalar_one_or_none():
-        raise HTTPException(400, "Nom d'utilisateur deja pris")
-    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
-    user = User(username=body.username, password=hashed, role=body.role)
-    db.add(user)
-    await db.commit()
+    if body.role not in ("user", "admin"):
+        raise HTTPException(400, "Role invalide")
+    async with user_slot_guard(db):
+        if await active_user_count(db) >= settings.MAX_USERS:
+            raise HTTPException(400, f"Limite {settings.MAX_USERS} utilisateurs actifs atteinte")
+        if (await db.execute(select(User).where(User.username == body.username))).scalar_one_or_none():
+            raise HTTPException(400, "Nom d'utilisateur deja pris")
+        hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+        user = User(username=body.username, password=hashed, role=body.role)
+        db.add(user)
+        await db.commit()
     await db.refresh(user)
     return {"ok": True,
             "user": {"id": user.id, "username": user.username, "role": user.role},
@@ -712,12 +720,18 @@ async def delete_user(user_id: int, hard_delete: bool = False, db: AsyncSession 
 @users_router.patch("/users/{user_id}/activate")
 async def activate_user(user_id: int, db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin_console)):
-    """[Admin] Réactive un utilisateur désactivé."""
-    user = await db.get(User, user_id)
-    if not user:
-        raise HTTPException(404, "Utilisateur introuvable")
-    user.is_active = True
-    await db.commit()
+    """[Admin] Réactive un utilisateur désactivé (compte dans MAX_USERS)."""
+    async with user_slot_guard(db):
+        user = await db.get(User, user_id)
+        if not user:
+            raise HTTPException(404, "Utilisateur introuvable")
+        if not user.is_active:
+            if await active_user_count(db) >= settings.MAX_USERS:
+                raise HTTPException(
+                    400, f"Limite {settings.MAX_USERS} utilisateurs actifs atteinte"
+                )
+            user.is_active = True
+            await db.commit()
     return {"ok": True}
 
 
@@ -761,12 +775,9 @@ class ProfileUpdate(BaseModel):
     @classmethod
     def email_valid(cls, v):
         if v is None or v.strip() == "": return None
-        import re
-        v = v.strip().lower()
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+        v = normalize_email(v)
+        if not is_valid_email(v):
             raise ValueError("Email invalide")
-        if len(v) > 200:
-            raise ValueError("Email trop long")
         return v
 
     @field_validator("birth_date")
@@ -828,20 +839,27 @@ async def update_my_profile(
     db:   AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Met à jour les infos du profil (username, email, date naissance, bio)."""
-    if body.username is not None:
-        # Vérifier unicité du nouveau username
-        existing = (await db.execute(
-            select(User).where(User.username == body.username, User.id != user.id)
-        )).scalar_one_or_none()
-        if existing:
-            raise HTTPException(400, "Nom d'utilisateur déjà pris")
-        user.username = body.username.strip()
+    """Met à jour les infos du profil (username, email, date naissance, bio).
 
-    if body.email is not None:
-        email = body.email.strip().lower() if body.email.strip() else None
+    `model_fields_set` distingue un champ absent d'un champ explicitement mis à
+    `null` : l'utilisateur peut ainsi effacer email, date de naissance et bio
+    (AUTH-12).
+    """
+    fields = body.model_fields_set
+    if "username" in fields:
+        if body.username is None:
+            raise HTTPException(400, "Nom d'utilisateur requis")
+        if body.username != user.username:
+            existing = (await db.execute(
+                select(User).where(User.username == body.username, User.id != user.id)
+            )).scalar_one_or_none()
+            if existing:
+                raise HTTPException(400, "Nom d'utilisateur déjà pris")
+            user.username = body.username.strip()
+
+    if "email" in fields:
+        email = normalize_email(body.email) if body.email else None
         if email:
-            # Vérifier unicité email
             existing = (await db.execute(
                 select(User).where(User.email == email, User.id != user.id)
             )).scalar_one_or_none()
@@ -849,11 +867,11 @@ async def update_my_profile(
                 raise HTTPException(400, "Email déjà utilisé")
         user.email = email
 
-    if body.birth_date is not None:
+    if "birth_date" in fields:
         user.birth_date = body.birth_date or None
 
-    if body.bio is not None:
-        user.bio = body.bio[:300] if body.bio else None
+    if "bio" in fields:
+        user.bio = (body.bio or "").strip()[:300] or None
 
     await db.commit()
     await db.refresh(user)
@@ -869,10 +887,29 @@ async def change_password(
     user: User = Depends(get_current_user),
 ):
     """Change le mot de passe et révoque les autres sessions (AUTH-11)."""
+    client_ip = _get_client_ip(request)
+    await enforce_rate_limit(
+        db,
+        f"pwd-change:{user.id}",
+        5,
+        300,
+        detail="Trop de tentatives. Réessayez dans quelques minutes.",
+    )
+    await enforce_rate_limit(
+        db,
+        f"pwd-change-ip:{client_ip}",
+        10,
+        300,
+        detail="Trop de tentatives. Réessayez dans quelques minutes.",
+    )
     if not bcrypt.checkpw(body.current_password.encode(), user.password.encode()):
         raise HTTPException(400, "Mot de passe actuel incorrect")
-    if len(body.new_password) < 6:
-        raise HTTPException(400, "Le nouveau mot de passe doit faire au moins 6 caractères")
+    try:
+        validate_password(body.new_password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    await reset_rate_limit(db, f"pwd-change:{user.id}")
+    await reset_rate_limit(db, f"pwd-change-ip:{client_ip}")
     user.password = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
     # Invalide immédiatement toutes les sessions existantes (autres appareils).
     user.token_version = (user.token_version or 0) + 1
@@ -892,11 +929,26 @@ async def upload_avatar(
     user:    User = Depends(get_current_user),
 ):
     """Upload une photo de profil (JPEG/PNG/WEBP, max 5MB)."""
-    body = await request.body()
+    max_bytes = 5 * 1024 * 1024
+    # Refuser avant lecture complète : le Content-Length évite de bufferiser
+    # un corps géant, puis le flux est plafonné même sans en-tête (AUTH-14).
+    declared = request.headers.get("content-length")
+    if declared:
+        try:
+            if int(declared) > max_bytes:
+                raise HTTPException(413, "Image trop grande (max 5MB)")
+        except ValueError:
+            pass
+    chunks = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(413, "Image trop grande (max 5MB)")
+        chunks.append(chunk)
+    body = b"".join(chunks)
     if not body:
         raise HTTPException(400, "Aucune image fournie")
-    if len(body) > 5 * 1024 * 1024:
-        raise HTTPException(400, "Image trop grande (max 5MB)")
 
     def process_img():
         from PIL import Image, UnidentifiedImageError
@@ -1024,7 +1076,9 @@ async def get_favourites(db: AsyncSession = Depends(get_db),
         )
         .join(Favourite, Favourite.song_id == Song.id)
         .where(Favourite.user_id == user.id))
-    return {"tracks": [song_to_dict(s) for s in result.scalars().all()]}
+    songs = result.scalars().all()
+    fav_ids = {s.id for s in songs}
+    return {"tracks": [song_to_dict(s, fav_ids) for s in songs]}
 
 
 # ── LAST.FM ───────────────────────────────────────────────────────────────────

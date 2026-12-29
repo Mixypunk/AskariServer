@@ -15,7 +15,9 @@ import ipaddress
 from ..database import get_db, User, PasswordResetCode, AdminMfaChallenge
 from ..config import settings
 from ..mailer import send_recovery_email
+from ..password_policy import PASSWORD_MIN_LENGTH, validate_password
 from ..rate_limit import enforce_rate_limit, reset_rate_limit
+from ..validation import is_valid_email, normalize_email
 from ..admin_security import (
     derive_totp_secret,
     mfa_seed_fingerprint,
@@ -48,12 +50,10 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _is_trusted_proxy_peer(peer: str) -> bool:
-    """Vrai uniquement si le pair TCP figure dans TRUSTED_PROXIES."""
-    if not settings.TRUST_PROXY_HEADERS:
-        return False
+def _is_trusted_proxy_ip(ip: str) -> bool:
+    """Vrai si l'adresse appartient à TRUSTED_PROXIES (liste IP/CIDR)."""
     try:
-        addr = ipaddress.ip_address((peer or "").strip())
+        addr = ipaddress.ip_address((ip or "").strip())
     except ValueError:
         return False
     for entry in settings.trusted_proxies_list:
@@ -65,13 +65,30 @@ def _is_trusted_proxy_peer(peer: str) -> bool:
     return False
 
 
+def _is_trusted_proxy_peer(peer: str) -> bool:
+    """Vrai uniquement si le pair TCP figure dans TRUSTED_PROXIES."""
+    if not settings.TRUST_PROXY_HEADERS:
+        return False
+    return _is_trusted_proxy_ip(peer)
+
+
 def _get_client_ip(request: Request) -> str:
-    """IP client : en-têtes de proxy acceptés seulement depuis TRUSTED_PROXIES."""
+    """IP client : en-têtes de proxy acceptés seulement depuis TRUSTED_PROXIES.
+
+    `X-Forwarded-For` est parcouru de droite à gauche en sautant les proxies de
+    confiance : la valeur la plus à droite est celle ajoutée par notre proxy,
+    les valeurs à gauche peuvent être forgées par le client (SEC-10).
+    """
     peer = request.client.host if request.client else "unknown"
     if _is_trusted_proxy_peer(peer):
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            for candidate in reversed(parts):
+                if not _is_trusted_proxy_ip(candidate):
+                    return candidate
+            if parts:
+                return parts[0]
         real_ip = request.headers.get("x-real-ip")
         if real_ip:
             return real_ip.strip()
@@ -111,7 +128,9 @@ class RefreshRequest(BaseModel):
 # ── JWT helpers ────────────────────────────────────────────────────────────────
 def create_token(user_id: int, token_type: str = "access",
                  token_version: int = 0) -> str:
-    now = datetime.utcnow()
+    # UTC conscient : `iat` (epoch) et `exp` (converti par PyJWT) doivent être
+    # sur la même échelle, indépendamment du fuseau horaire du serveur.
+    now = datetime.now(timezone.utc)
     if token_type == "access":
         expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     elif token_type == "stream":
@@ -138,7 +157,7 @@ def _create_admin_token(
     extra: Optional[dict] = None,
 ) -> str:
     """Jetons courts réservés au panneau admin (challenge MFA / console)."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user.id),
         "type": token_type,
@@ -877,7 +896,8 @@ async def admin_console_info(
             "role": user.role,
         },
         "expires_in": max(
-            0, int(payload.get("exp", 0) - datetime.utcnow().timestamp())
+            0,
+            int(payload.get("exp", 0) - datetime.now(timezone.utc).timestamp()),
         ),
     }
 
@@ -910,11 +930,10 @@ async def admin_change_password(
     """Change le mot de passe de l'admin connecté (console uniquement)."""
     if not bcrypt.checkpw(req.current_password.encode(), user.password.encode()):
         raise HTTPException(status_code=400, detail="Mot de passe actuel incorrect")
-    if len(req.new_password) < 6:
-        raise HTTPException(
-            status_code=400,
-            detail="Le nouveau mot de passe doit contenir au moins 6 caractères",
-        )
+    try:
+        validate_password(req.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     user.password = bcrypt.hashpw(req.new_password.encode(), bcrypt.gensalt()).decode()
     # Invalide toutes les sessions, y compris ce cookie de console : l'admin
     # devra se reconnecter avec son nouveau mot de passe.
@@ -951,7 +970,7 @@ async def recovery_status():
     return {
         "enabled": settings.smtp_configured,
         "code_ttl_minutes": settings.RECOVERY_CODE_TTL_MINUTES,
-        "min_password_length": settings.RECOVERY_MIN_PASSWORD_LENGTH,
+        "min_password_length": PASSWORD_MIN_LENGTH,
         "request_cooldown_seconds": settings.RECOVERY_REQUEST_COOLDOWN_SECONDS,
     }
 
@@ -994,14 +1013,11 @@ def _hash_recovery_code(user_id: int, code: str) -> str:
 
 
 def _normalize_email(value: str) -> str:
-    return (value or "").strip().lower()
+    return normalize_email(value)
 
 
 def _valid_email(value: str) -> bool:
-    if not value or len(value) > 200 or value.count("@") != 1:
-        return False
-    local, domain = value.split("@", 1)
-    return bool(local) and "." in domain and not domain.startswith(".")
+    return is_valid_email(value)
 
 
 class RecoverRequest(BaseModel):
@@ -1118,16 +1134,11 @@ async def reset_password_with_code(
     code = (req.code or "").strip().replace(" ", "")
     new_password = req.new_password or ""
 
-    if len(new_password) < settings.RECOVERY_MIN_PASSWORD_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Le nouveau mot de passe doit contenir au moins "
-                f"{settings.RECOVERY_MIN_PASSWORD_LENGTH} caractères."
-            ),
-        )
-    if len(new_password) > 200:
-        raise HTTPException(status_code=400, detail="Mot de passe trop long.")
+    try:
+        validate_password(new_password,
+                          min_length=settings.RECOVERY_MIN_PASSWORD_LENGTH)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if len(code) != 6 or not code.isdigit():
         raise HTTPException(
             status_code=400,
@@ -1218,14 +1229,13 @@ async def admin_reset_password(
     identifier = (req.username or "").strip()
     if not identifier:
         raise HTTPException(status_code=400, detail="Nom d'utilisateur requis.")
-    if len(req.new_password or "") < settings.RECOVERY_MIN_PASSWORD_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Le nouveau mot de passe doit contenir au moins "
-                f"{settings.RECOVERY_MIN_PASSWORD_LENGTH} caractères."
-            ),
+    try:
+        validate_password(
+            req.new_password or "",
+            min_length=settings.RECOVERY_MIN_PASSWORD_LENGTH,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     user = (await db.execute(
         select(User).where(or_(
@@ -1309,13 +1319,23 @@ async def setup(req: SetupRequest, db: AsyncSession = Depends(get_db)):
     count = await db.execute(select(User))
     if count.scalars().first():
         raise HTTPException(status_code=400, detail="Setup deja effectue")
+    username = (req.username or "").strip()
+    if len(username) < 2 or len(username) > 50:
+        raise HTTPException(
+            status_code=400,
+            detail="Le nom doit faire entre 2 et 50 caractères",
+        )
+    try:
+        validate_password(req.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     hashed = bcrypt.hashpw(req.password.encode(), bcrypt.gensalt()).decode()
-    user = User(username=req.username, password=hashed, role="admin")
+    user = User(username=username, password=hashed, role="admin")
     db.add(user)
     await db.commit()
     await db.refresh(user)
     return {
-        "message":      f"Admin '{req.username}' cree",
+        "message":      f"Admin '{username}' cree",
         "accesstoken":  create_token(user.id, "access", user.token_version),
         "refreshtoken": create_token(user.id, "refresh", user.token_version),
     }

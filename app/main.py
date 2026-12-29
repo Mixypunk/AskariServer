@@ -104,6 +104,21 @@ async def _transport_and_headers(request: Request, call_next):
     response.headers.setdefault(
         "Permissions-Policy", "geolocation=(), camera=(), microphone=()"
     )
+    # CSP (SEC-06 / SEC-07) : tout est servi localement (QR et polices
+    # auto-hébergés). `unsafe-inline` reste requis tant que les gestionnaires
+    # onclick et les scripts/styles inline des pages ne sont pas externalisés.
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob: https:; "
+        "media-src 'self' blob: https:; "
+        "font-src 'self'; "
+        "connect-src 'self' ws: wss:; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; "
+        "frame-ancestors 'none'",
+    )
     if is_https:
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
@@ -196,13 +211,13 @@ app.include_router(lastfm_router,                       tags=["LastFM"])
 # ── Route compat stream sans prefix (app mobile) ──────────────────────────────
 from .routers.stream import stream_by_hash as _stream_by_hash
 from sqlalchemy.ext.asyncio import AsyncSession
-from .routers.auth import get_current_user
+from .routers.auth import get_stream_user
 
 @app.get("/file/{song_hash}/legacy", tags=["Stream"])
 async def stream_compat(
     song_hash: str, request: Request, bitrate: str = "0",
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_stream_user),
 ):
     return await _stream_by_hash(
         song_hash=song_hash, request=request,
@@ -293,7 +308,12 @@ async def _pregenerate_artist_avatars():
 
 @app.exception_handler(404)
 async def not_found(request, exc):
-    # Ne pas intercepter les routes statiques
+    # Préserver le détail des HTTPException 404 (invitation expirée, compte
+    # absent…) ; le message générique reste réservé aux routes inexistantes et
+    # aux chemins statiques (ADM-09).
+    detail = getattr(exc, "detail", None)
+    if detail and detail != "Not Found":
+        return JSONResponse({"detail": detail}, status_code=404)
     if request.url.path.startswith("/static"):
         return JSONResponse({"error": "Fichier non trouve"}, status_code=404)
     return JSONResponse({"error": "Non trouve"}, status_code=404)
